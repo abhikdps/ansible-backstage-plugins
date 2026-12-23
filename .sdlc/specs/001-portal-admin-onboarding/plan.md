@@ -6,6 +6,40 @@ Bring the first-run setup, connection management, recovery and automation workfl
 
 Use proposed host ADRs [001](../../../docs/adrs/host/001-config-storage-and-precedence.md), [002](../../../docs/adrs/host/002-config-boundary-rule.md), [003](../../../docs/adrs/host/003-admin-experience-wizard-and-settings.md), [004](../../../docs/adrs/host/004-auth-and-restart-lifecycle.md) and [005](../../../docs/adrs/host/005-deployment-architecture.md) as the design baseline. Package names, the startup manifest, environment precedence and recovery mechanics below are recommendations to validate.
 
+## Architecture overview
+
+The target architecture brings first-run setup, Day 2 administration, and headless management into the same portal. The startup loader activates saved host-managed settings before Backstage initializes their consumers.
+
+```mermaid
+flowchart TB
+    Setup["First-run setup<br/>One-time operator claim"]
+    Admin["Portal Core administration<br/>Day 2 settings"]
+    Headless["CLI and automation"]
+    SDK["Portal SDK<br/>Owner settings declarations and editors"]
+    Owners["Capability owners<br/>AAP, Content Management, and other plugins"]
+    OwnerAPI["Owner APIs and storage<br/>Plugin-managed settings"]
+    Backend["Portal admin backend<br/>Setup state, permissions, validation, and apply"]
+    Store[("Portal settings database<br/>Saved revisions and encrypted secrets")]
+    Deploy["Deployment config and trusted<br/>installation metadata"]
+    Loader["Startup config loader<br/>Source precedence and revision selection"]
+    Root["Backstage rootConfig"]
+
+    Setup -->|"Setup-only session"| Backend
+    Admin -->|"Authorized settings requests"| Backend
+    Headless -->|"Authenticated API"| Backend
+    Owners -->|"Contribute settings"| SDK
+    SDK --> Admin
+    Admin -->|"Plugin-managed settings"| OwnerAPI
+    Backend -->|"Save host-managed settings"| Store
+    Backend -.->|"Coordinate restart and rollback"| Loader
+    Store -->|"Selected revision"| Loader
+    Deploy --> Loader
+    Loader --> Root
+    Root -->|"Effective runtime config"| Owners
+```
+
+The local implementation currently covers the restricted setup path through input validation. The diagram shows the planned end state, including durable settings, restart and rollback, and SDK integration.
+
 ## Delivery sequence and review gates
 
 Each row is a separately reviewable milestone. Start locally. Keep the feature opt-in until the deployment checks pass.
