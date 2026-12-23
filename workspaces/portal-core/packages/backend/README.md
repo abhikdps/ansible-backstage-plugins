@@ -57,3 +57,55 @@ and
 
 - [Backstage Readme](https://github.com/backstage/backstage/blob/master/README.md)
 - [Backstage Documentation](https://backstage.io/docs)
+
+## Local first-run setup
+
+Use this profile for a fresh, disposable local instance. Run these commands from
+the repository root. Keep the temporary profile and its private credential file
+outside the repository.
+
+```bash
+setup_dir=$(mktemp -d /tmp/portal-setup.XXXXXX)
+node - "$setup_dir" <<'NODE'
+const { randomBytes } = require('node:crypto');
+const { writeFileSync } = require('node:fs');
+const directory = process.argv[2];
+const token = randomBytes(32).toString('base64url');
+writeFileSync(
+  `${directory}/enrollment.json`,
+  JSON.stringify({ token, expiresAt: new Date(Date.now() + 30 * 60_000) }),
+  { mode: 0o600, flag: 'wx' },
+);
+NODE
+cat > "$setup_dir/setup.yaml" <<EOF_CONFIG
+backend:
+  baseUrl: http://127.0.0.1:7007
+  listen:
+    host: 127.0.0.1
+    port: 7007
+  database:
+    plugin:
+      portal-admin:
+        connection:
+          directory: $setup_dir/db
+          filename: portal-admin.sqlite
+ansible:
+  portal:
+    onboarding:
+      enabled: true
+      freshInstall: true
+      credentialFile: $setup_dir/enrollment.json
+EOF_CONFIG
+yarn workspace backend start --entrypoint src/index \
+  --config "$PWD/app-config.yaml" --config "$setup_dir/setup.yaml"
+```
+
+Open `http://127.0.0.1:7007/api/portal-admin/setup` and enter the token from
+the private `enrollment.json` file. Use a fresh token file and restart the
+backend for another claim after ending the session. Keep the same database to
+preserve enrollment consumption. Existing resolved AAP configuration selects the
+normal portal or closes setup if the configuration is partial.
+
+The local setup form checks AAP connection and credential format using a
+setup-only session. Live AAP verification and applying settings are later
+milestones.
