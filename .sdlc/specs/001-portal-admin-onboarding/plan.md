@@ -1,6 +1,6 @@
 # Portal onboarding and extensible administration
 
-**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the local results and remaining deployment validation. Phase 1 is implemented through boot, claim and validation. Phase 2 is pending review.
+**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the local results and remaining deployment validation. Phases 1 and 2 have been verified locally. Phase 3 is pending review.
 
 Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience. Plugin owners contribute their settings through the SDK and retain their domain logic. A new contributor should require only its own package changes and deployment or application composition.
 
@@ -116,6 +116,26 @@ See the [local backend guide](../../../workspaces/portal-core/packages/backend/R
 - The bundled backend reached readiness with no AAP credentials. A loopback smoke test claimed setup once, validated synthetic input, verified the Scaffolder route was absent, ended the session and verified that the ended session could no longer validate.
 - With onboarding opted in, the legacy and split file-configured fixtures both reached readiness, returned HTTP 302 from the AAP OAuth start route and returned HTTP 404 from the setup path. These fixtures exercise startup and OAuth initiation.
 - All 104 backend workspace tests passed, including five setup tests. The setup integration cases cover concurrent claims, expired enrollment, origin enforcement, protected portal routes, session revocation and replay after restart. TypeScript passed. Backend lint reported two existing catalog test warnings and zero errors.
+
+## Phase 2 local design
+
+Add a protected Apply operation for the first AAP connection and OAuth configuration. In one SQLite transaction, verify and close the setup session, check the expected revision, and save the encrypted revision as pending restart. Keep the existing enrollment records through migration. Return the saved revision and the manual restart instruction.
+
+Before plugin initialization, the local root config factory opens the same operator-configured database, reads the selected revision, and merges its approved AAP fields into Backstage configuration. Environment overrides and resolved values from operator files take precedence. Bundled defaults fill missing values. Unresolved environment substitutions leave the corresponding database value available. Keep ownership metadata separate from secret values. Select the normal feature set using the resulting effective configuration.
+
+Track selected and last verified revisions separately. Verify a candidate only after the full backend starts from that revision. A local operator can restore the last verified revision, select a complete file baseline, or reopen setup explicitly after a failed first apply. A failing candidate never opens enrollment automatically. Local verification covers AAP configuration consumption after restart. OAuth sign-in and deployment-specific restart automation are later milestones.
+
+The settings model, source precedence, and existing Backstage consumers apply downstream to RHDH. The local composition and SQLite path are a development integration. Qualify an early root configuration feature, trusted deployment metadata, and the production database and restart integration on the supported RHDH release before exposing onboarding there.
+
+### Phase 2 local verification
+
+| Check | Result |
+| --- | --- |
+| Apply and restart | One revision was saved and the setup session was revoked. The real bundled backend restarted from SQLite, reached readiness, logged the verified revision, and used the saved values in AAP Catalog requests and the OAuth authorization redirect against a loopback fixture. |
+| Configuration precedence | Operator-file values overrode the saved service token. An explicit Backstage environment override won over the file for the OAuth client ID. Removing both overrides restored the saved values on the next boot. |
+| Rollback | An incorrect key blocked startup and kept enrollment closed. The offline recovery command exited successfully after selecting the operator-file baseline. The backend restarted from that baseline and preserved the saved revision. The automated test also restored a previous verified revision after a later test candidate failed to decrypt. |
+
+The SQLite file is explicitly provisioned for a fresh profile. Missing storage fails closed on subsequent boots. The settings-enabled local profile registers guest authentication when the operator explicitly configures it. All 105 backend tests passed, along with type checking and formatting. Backend lint reported zero errors and two existing warnings. The loopback fixture verified configuration consumption and OAuth initiation. Live administrator sign-in and the RHDH integration remain deployment checks.
 
 ## Ownership and package boundaries
 

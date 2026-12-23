@@ -1,13 +1,25 @@
 /** @jest-environment node */
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigReader } from '@backstage/config';
+import {
+  EnvConfigSource,
+  ConfigSources,
+  StaticConfigSource,
+} from '@backstage/config-loader';
 import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
 import request from 'supertest';
 import portalFeatures from '../portalFeatures';
 import { readLocalSetup, SETUP_PATH } from './config';
+import { loadPortalBoot, withSettingsDatabase } from '../settings/bootstrap';
+import { encryptSettings } from '../settings/crypto';
+import {
+  readSelection,
+  recoverSettings,
+  verifyRevision,
+} from '../settings/store';
 
 const origin = 'http://127.0.0.1:7007';
 const headers = { Origin: origin, Accept: 'application/json' };
@@ -18,7 +30,7 @@ const candidate = {
   clientSecret: 'fixture-secret',
 };
 
-async function fixture() {
+async function fixture(enableStorage = false) {
   const directory = await mkdtemp(join(tmpdir(), 'portal-setup-test-'));
   const credentialFile = join(directory, 'enrollment.json');
   const token = randomBytes(32).toString('base64url');
@@ -26,6 +38,7 @@ async function fixture() {
     ansible: {
       portal: {
         onboarding: { enabled: true, freshInstall: true, credentialFile },
+        settings: { enabled: enableStorage },
       },
     },
     backend: {
@@ -258,6 +271,174 @@ it('rejects an expired enrollment even with a correctly provisioned token', asyn
       await backend.stop();
     }
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('applies one encrypted revision, reloads it with operator precedence, and rolls back', async () => {
+  const { config, directory, token } = await fixture(true);
+  const key = randomBytes(32);
+  const previousKey = process.env.BACKEND_SECRET;
+  process.env.BACKEND_SECRET = key.toString('base64');
+  const logger = mockServices.logger.mock();
+  const sources = StaticConfigSource.create({
+    data: config,
+    context: 'setup.yaml',
+  });
+  const operator = StaticConfigSource.create({
+    context: 'operator.yaml',
+    data: {
+      ansible: { rhaap: { baseUrl: candidate.baseUrl, token: 'file-token' } },
+      auth: {
+        providers: {
+          rhaap: {
+            development: {
+              host: candidate.baseUrl,
+              clientId: 'file-client',
+              clientSecret: 'file-secret',
+            },
+          },
+        },
+      },
+    },
+  });
+  const env = EnvConfigSource.create({
+    env: {
+      APP_CONFIG_auth_providers_rhaap_development_clientId: 'env-client',
+    },
+  });
+  const operatorSources = ConfigSources.merge([sources, operator]);
+  const localConfig = new ConfigReader(config);
+  try {
+    const backend = await startTestBackend({
+      features: [
+        portalFeatures,
+        mockServices.rootConfig.factory({ data: config }),
+      ],
+    });
+    let revision: string;
+    try {
+      const api = request(backend.server);
+      await api
+        .post(`${SETUP_PATH}/apply`)
+        .set(headers)
+        .send(candidate)
+        .expect(401);
+      const claim = await api
+        .post(`${SETUP_PATH}/claim`)
+        .set(headers)
+        .send({ token })
+        .expect(200);
+      const cookie = claim.headers['set-cookie'][0].split(';')[0];
+      const apply = (expectedRevision: string | null) =>
+        api
+          .post(`${SETUP_PATH}/apply`)
+          .set(headers)
+          .set('Cookie', cookie)
+          .send({ ...candidate, expectedRevision });
+      await apply('stale').expect(409);
+      const competing = await Promise.all([apply(null), apply(null)]);
+      expect(competing.map(response => response.status).sort()).toEqual([
+        201, 401,
+      ]);
+      const saved = competing.find(response => response.status === 201)!;
+      revision = saved.body.revision;
+      expect(saved.body.pendingRestart).toBe(true);
+      expect(saved.text).not.toContain(candidate.token);
+      expect(saved.text).not.toContain(candidate.clientSecret);
+      await api.get(SETUP_PATH).set(headers).expect(200, {
+        setupRequired: true,
+        claimed: false,
+        pendingRestart: true,
+        message: 'A revision is saved. Restart the backend to load it.',
+      });
+    } finally {
+      await backend.stop();
+    }
+
+    await withSettingsDatabase(localConfig, logger, async db => {
+      const rows = await db('portal_config_revisions').select(
+        'encrypted_config',
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].encrypted_config).not.toContain(candidate.token);
+      expect(rows[0].encrypted_config).not.toContain(candidate.clientSecret);
+      expect((await readSelection(db)).verified_revision).toBeNull();
+    });
+
+    const loaded = await loadPortalBoot(sources, logger);
+    expect(loaded.revision).toEqual(revision);
+    expect(loaded.config.getString('ansible.rhaap.token')).toBe(
+      candidate.token,
+    );
+    const overridden = await loadPortalBoot(
+      ConfigSources.merge([sources, operator, env]),
+      logger,
+    );
+    expect(overridden.config.getString('ansible.rhaap.token')).toBe(
+      'file-token',
+    );
+    expect(
+      overridden.config.getString('auth.providers.rhaap.development.clientId'),
+    ).toBe('env-client');
+    expect(overridden.sources).toMatchObject({
+      'ansible.rhaap.token': 'file',
+      'auth.providers.rhaap.development.clientId': 'environment',
+    });
+    expect(
+      (await loadPortalBoot(sources, logger)).sources?.['ansible.rhaap.token'],
+    ).toBe('database');
+
+    // Seed a bad candidate to exercise recovery after a later revision fails.
+    await withSettingsDatabase(localConfig, logger, async db => {
+      await verifyRevision(db, revision);
+      const failed = 'failed-fixture';
+      await db('portal_config_revisions').insert({
+        id: failed,
+        environment: 'development',
+        created_at: Date.now(),
+        encrypted_config: encryptSettings(
+          randomBytes(32),
+          failed,
+          JSON.stringify(candidate),
+        ),
+      });
+      await db('portal_config_selection')
+        .where({ id: 1 })
+        .update({ selected_revision: failed });
+    });
+    await expect(loadPortalBoot(sources, logger)).rejects.toThrow(
+      /could not be decrypted/,
+    );
+    await withSettingsDatabase(localConfig, logger, db =>
+      recoverSettings(db, 'last-good', false),
+    );
+    expect((await loadPortalBoot(sources, logger)).revision).toBe(revision);
+    await withSettingsDatabase(localConfig, logger, db =>
+      recoverSettings(db, 'file', true),
+    );
+    await expect(loadPortalBoot(sources, logger)).rejects.toThrow(
+      /operator-file AAP baseline/,
+    );
+    const restored = await loadPortalBoot(operatorSources, logger);
+    expect(restored.revision).toBeUndefined();
+    expect(restored.config.getString('ansible.rhaap.token')).toBe('file-token');
+    await withSettingsDatabase(localConfig, logger, async db => {
+      expect(await db('portal_config_revisions').select('id')).toHaveLength(2);
+    });
+    await rename(
+      join(directory, 'portal-admin.sqlite'),
+      join(directory, 'backup.sqlite'),
+    );
+    await expect(loadPortalBoot(sources, logger)).rejects.toThrow(
+      /database is missing/,
+    );
+  } finally {
+    if (previousKey === undefined) {
+      delete process.env.BACKEND_SECRET;
+    } else {
+      process.env.BACKEND_SECRET = previousKey;
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });

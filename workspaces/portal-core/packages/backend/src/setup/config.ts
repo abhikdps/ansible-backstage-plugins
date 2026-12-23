@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { Config } from '@backstage/config';
 
 export const SETUP_PLUGIN_ID = 'portal-admin';
@@ -15,6 +15,43 @@ function isLoopback(host: string) {
   return ['127.0.0.1', '::1', '[::1]'].includes(host);
 }
 
+const providerFields = ['host', 'clientId', 'clientSecret'];
+
+function aapConnection(config: Config) {
+  return ['baseUrl', 'token'].map(key =>
+    config.getOptionalString(`ansible.rhaap.${key}`),
+  );
+}
+
+export function hasCompleteAapConfig(config: Config) {
+  const environment =
+    config.getOptionalString('auth.environment') ?? 'development';
+  const oauth = providerFields.map(key =>
+    config.getOptionalString(`auth.providers.rhaap.${environment}.${key}`),
+  );
+  return [...aapConnection(config), ...oauth].every(value => value?.trim());
+}
+
+export function checkLocalSettingsDatabase(config: Config) {
+  const database = config.getConfig('backend.database');
+  const setupDatabase = database.getOptionalConfig(`plugin.${SETUP_PLUGIN_ID}`);
+  const directory =
+    setupDatabase?.getOptionalString('connection.directory') ?? '';
+  const filename =
+    setupDatabase?.getOptionalString('connection.filename') ?? '';
+  if (
+    (setupDatabase?.getOptionalString('client') ??
+      database.getString('client')) !== 'better-sqlite3' ||
+    !isAbsolute(directory) ||
+    filename !== 'portal-admin.sqlite'
+  ) {
+    throw new Error(
+      'Local onboarding requires an absolute SQLite connection directory and portal-admin.sqlite in the portal-admin database scope.',
+    );
+  }
+  return join(directory, filename);
+}
+
 export async function readLocalSetup(
   config: Config,
 ): Promise<LocalSetup | undefined> {
@@ -23,19 +60,10 @@ export async function readLocalSetup(
     return undefined;
   }
 
-  const connection = ['baseUrl', 'token'].map(key =>
-    config.getOptionalString(`ansible.rhaap.${key}`),
-  );
-  const providers = config.getOptionalConfig('auth.providers.rhaap');
-  const authEnvironment =
-    config.getOptionalString('auth.environment') ?? 'development';
-  const providerFields = ['host', 'clientId', 'clientSecret'];
-  const oauth = providerFields.map(key =>
-    providers?.getOptionalString(`${authEnvironment}.${key}`),
-  );
-  if ([...connection, ...oauth].every(value => value?.trim())) {
+  if (hasCompleteAapConfig(config)) {
     return undefined;
   }
+  const providers = config.getOptionalConfig('auth.providers.rhaap');
   const hasOAuth = providers
     ?.keys()
     .some(environment =>
@@ -43,7 +71,7 @@ export async function readLocalSetup(
         providers.has(`${environment}.${key}`),
       ),
     );
-  if (connection.some(value => value !== undefined) || hasOAuth) {
+  if (aapConnection(config).some(value => value !== undefined) || hasOAuth) {
     throw new Error(
       'Resolve the existing AAP configuration before onboarding.',
     );
@@ -70,21 +98,7 @@ export async function readLocalSetup(
     );
   }
 
-  const database = config.getConfig('backend.database');
-  const setupDatabase = database.getOptionalConfig(`plugin.${SETUP_PLUGIN_ID}`);
-  if (
-    (setupDatabase?.getOptionalString('client') ??
-      database.getString('client')) !== 'better-sqlite3' ||
-    !isAbsolute(
-      setupDatabase?.getOptionalString('connection.directory') ?? '',
-    ) ||
-    setupDatabase?.getOptionalString('connection.filename') !==
-      'portal-admin.sqlite'
-  ) {
-    throw new Error(
-      'Local onboarding requires an absolute SQLite connection directory and portal-admin.sqlite in the portal-admin database scope.',
-    );
-  }
+  checkLocalSettingsDatabase(config);
 
   const path = settings.getString('credentialFile');
   if (!isAbsolute(path)) {

@@ -107,5 +107,41 @@ preserve enrollment consumption. Existing resolved AAP configuration selects the
 normal portal or closes setup if the configuration is partial.
 
 The local setup form checks AAP connection and credential format using a
-setup-only session. Live AAP verification and applying settings are later
-milestones.
+setup-only session.
+
+### Save local AAP settings across restarts
+
+For a new local setup, provision the SQLite file in the directory named in the
+setup profile and supply a stable settings key in the backend environment.
+Keep the directory, database, and key for subsequent restarts.
+
+```bash
+install -d -m 700 "$setup_dir/db"
+(umask 077; touch "$setup_dir/db/portal-admin.sqlite")
+export BACKEND_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))")"
+cat >> "$setup_dir/setup.yaml" <<'EOF_SETTINGS'
+    settings:
+      enabled: true
+EOF_SETTINGS
+```
+
+Start the backend with the same config files, claim setup, and select
+**Save settings for restart**. Apply saves one encrypted revision and ends the
+setup session. Restart the backend manually using the same config and key.
+The startup log reports the loaded revision and source labels after successful
+backend initialization. Explicit operator configuration takes precedence over
+saved settings.
+
+For offline recovery, stop the backend. Use `last-good` to select an earlier
+verified revision, `file` with a complete operator-file AAP baseline, or
+`reopen-setup` after a failed first apply with no verified baseline. Reopening
+setup requires the fresh-install configuration and a new enrollment credential.
+
+```bash
+PORTAL_SETTINGS_RECOVERY=last-good yarn workspace backend settings:recover \
+  --config "$PWD/app-config.yaml" --config "$setup_dir/setup.yaml"
+```
+
+Include any additional operator config files in the recovery command. After the
+command reports the recovery selection, start the backend with its normal entry
+point. Recovery preserves the saved revisions.

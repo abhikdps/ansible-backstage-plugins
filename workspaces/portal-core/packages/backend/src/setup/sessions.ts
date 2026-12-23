@@ -82,6 +82,25 @@ export async function createSetupSessions(
       );
     },
 
+    async consume<T>(
+      session: string,
+      apply: (transaction: Client) => Promise<T>,
+    ) {
+      return db.transaction(async transaction => {
+        const updated = await transaction(table)
+          .where({
+            credential_digest: credentialDigest,
+            session_digest: digest(session),
+          })
+          .where('expires_at', '>', Date.now())
+          .update({ session_digest: null });
+        if (updated !== 1) {
+          return undefined;
+        }
+        return apply(transaction);
+      });
+    },
+
     async end(session: string) {
       await db(table)
         .where({

@@ -4,6 +4,7 @@ import {
 } from '@backstage/backend-plugin-api';
 import { readLocalSetup } from './setup/config';
 import { createSetupPlugin } from './setup/plugin';
+import { portalSettingsEnabled } from './settings/bootstrap';
 
 export default createBackendFeatureLoader({
   deps: { config: coreServices.rootConfig },
@@ -32,7 +33,9 @@ export default createBackendFeatureLoader({
     // yield import('@backstage/plugin-auth-backend-module-github-provider');
     yield import('@backstage/plugin-auth-backend-module-gitlab-provider');
     // See https://backstage.io/docs/backend-system/building-backends/migrating#the-auth-plugin
-    yield import('@backstage/plugin-auth-backend-module-guest-provider');
+    if (!portalSettingsEnabled(config) || config.has('auth.providers.guest')) {
+      yield import('@backstage/plugin-auth-backend-module-guest-provider');
+    }
     // See https://backstage.io/docs/auth/guest/provider
 
     // catalog plugin

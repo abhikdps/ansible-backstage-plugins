@@ -5,6 +5,14 @@ import {
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
 import { SETUP_PATH, SETUP_PLUGIN_ID, type LocalSetup } from './config';
+import { portalSettingsEnabled } from '../settings/bootstrap';
+import { settingsKey } from '../settings/crypto';
+import {
+  migrateSettings,
+  readSelection,
+  saveSetupRevision,
+  SettingsConflict,
+} from '../settings/store';
 import { setupPage } from './page';
 import { createSetupSessions } from './sessions';
 
@@ -24,6 +32,7 @@ function reply(
   status: number,
   active: boolean,
   message?: string,
+  settings?: { enabled: boolean; pendingRestart?: boolean; revision?: string },
 ) {
   response.status(status);
   if (request.accepts(['html', 'json']) === 'json') {
@@ -31,9 +40,11 @@ function reply(
       setupRequired: true,
       claimed: active,
       ...(message && { message }),
+      ...(settings?.pendingRestart && { pendingRestart: true }),
+      ...(settings?.revision && { revision: settings.revision }),
     });
   } else {
-    response.type('html').send(setupPage(active, message));
+    response.type('html').send(setupPage(active, message, settings));
   }
 }
 
@@ -73,15 +84,23 @@ export function createSetupPlugin(setup: LocalSetup) {
     register(env) {
       env.registerInit({
         deps: {
+          config: coreServices.rootConfig,
           database: coreServices.database,
           httpRouter: coreServices.httpRouter,
           logger: coreServices.logger,
         },
-        async init({ database, httpRouter, logger }) {
-          const sessions = await createSetupSessions(
-            await database.getClient(),
-            setup.enrollment,
-          );
+        async init({ config, database, httpRouter, logger }) {
+          const db = await database.getClient();
+          const enabled = portalSettingsEnabled(config);
+          const key = enabled ? settingsKey() : undefined;
+          if (enabled) {
+            await migrateSettings(db);
+          }
+          const sessions = await createSetupSessions(db, setup.enrollment);
+          const environment =
+            config.getOptionalString('auth.environment') ?? 'development';
+          const settings = { enabled };
+
           const cookieOptions = {
             httpOnly: true,
             sameSite: 'strict' as const,
@@ -118,15 +137,36 @@ export function createSetupPlugin(setup: LocalSetup) {
           router.use('/setup', express.json({ limit: '16kb' }));
 
           router.get('/setup', async (request, response) => {
+            const pendingRestart =
+              enabled && (await readSelection(db)).mode === 'revision';
             const session = getSession(request);
             reply(
               request,
               response,
               200,
-              Boolean(session && (await sessions.isActive(session))),
+              Boolean(
+                !pendingRestart &&
+                  session &&
+                  (await sessions.isActive(session)),
+              ),
+              pendingRestart
+                ? 'A revision is saved. Restart the backend to load it.'
+                : undefined,
+              { ...settings, pendingRestart },
             );
           });
           router.post('/setup/claim', async (request, response) => {
+            if (enabled && (await readSelection(db)).mode !== 'setup') {
+              reply(
+                request,
+                response,
+                409,
+                false,
+                'A revision is already saved.',
+                { ...settings, pendingRestart: true },
+              );
+              return;
+            }
             const token: unknown = request.body?.token;
             const claim =
               typeof token === 'string' && /^[\w-]{43}$/.test(token)
@@ -147,7 +187,7 @@ export function createSetupPlugin(setup: LocalSetup) {
               expires: new Date(claim.expiresAt),
             });
             if (request.accepts(['html', 'json']) === 'json') {
-              reply(request, response, 200, true);
+              reply(request, response, 200, true, undefined, settings);
             } else {
               response.redirect(303, SETUP_PATH);
             }
@@ -182,9 +222,89 @@ export function createSetupPlugin(setup: LocalSetup) {
                 error ? 400 : 200,
                 true,
                 error ?? 'Settings format is valid. No changes were saved.',
+                settings,
               );
             },
           );
+          if (key) {
+            router.post(
+              '/setup/apply',
+              requireSession,
+              async (request, response) => {
+                const error = aapValidationError(request.body);
+                if (error) {
+                  reply(request, response, 400, true, error, settings);
+                  return;
+                }
+                const {
+                  baseUrl,
+                  token,
+                  clientId,
+                  clientSecret,
+                  expectedRevision,
+                } = request.body;
+                if (expectedRevision !== null && expectedRevision !== '') {
+                  reply(
+                    request,
+                    response,
+                    409,
+                    true,
+                    'Setup expects an empty saved revision.',
+                    settings,
+                  );
+                  return;
+                }
+                try {
+                  const revision = await sessions.consume(
+                    getSession(request),
+                    transaction =>
+                      saveSetupRevision(
+                        transaction,
+                        environment,
+                        { baseUrl, token, clientId, clientSecret },
+                        key,
+                      ),
+                  );
+                  if (!revision) {
+                    reply(
+                      request,
+                      response,
+                      401,
+                      false,
+                      'Claim a setup session first.',
+                      settings,
+                    );
+                    return;
+                  }
+                  response.clearCookie(cookieName, cookieOptions);
+                  reply(
+                    request,
+                    response,
+                    201,
+                    false,
+                    'Settings saved. Restart the backend to load the revision.',
+                    {
+                      ...settings,
+                      pendingRestart: true,
+                      revision,
+                    },
+                  );
+                } catch (failure) {
+                  if (!(failure instanceof SettingsConflict)) {
+                    throw failure;
+                  }
+                  reply(
+                    request,
+                    response,
+                    409,
+                    false,
+                    failure.message,
+                    settings,
+                  );
+                }
+              },
+            );
+          }
           router.post(
             '/setup/end',
             requireSession,
