@@ -1,0 +1,298 @@
+/** @jest-environment node */
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { aapConnectionSettings } from '@ansible/aap-common';
+import { pahRepositorySettings } from '@ansible/automation-content-common';
+import { readAapApiEntityConfigs } from '@ansible/backstage-plugin-catalog-backend-module-aap';
+import { readPahProviderConfigs } from '@ansible/backstage-plugin-catalog-backend-module-content';
+import {
+  CATALOG_PROVIDERS_CONTENT,
+  runWithCatalogProvidersConfigRoot,
+} from '@ansible/backstage-plugin-catalog-backend-module-content/catalogConfiguration';
+import { portalSettingsReadPermission } from '@ansible/portal-extension-common';
+import { createServiceFactory } from '@backstage/backend-plugin-api';
+import {
+  mockCredentials,
+  mockServices,
+  startTestBackend,
+} from '@backstage/backend-test-utils';
+import { ConfigReader } from '@backstage/config';
+import { StaticConfigSource } from '@backstage/config-loader';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
+import request from 'supertest';
+import {
+  loadPortalBoot,
+  portalBootRef,
+  verifyPortalSettings,
+  withSettingsDatabase,
+} from './bootstrap';
+import { migrateSettings, saveSetupRevision, readSelection } from './store';
+
+const initial = {
+  baseUrl: 'https://aap.example.test',
+  token: 'initial-service-credential',
+  clientId: 'initial-oauth-client',
+  clientSecret: 'initial-oauth-credential',
+};
+
+it('applies both contributors across restarts and filters PAH when disabled', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'portal-admin-settings-'));
+  const databasePath = join(directory, 'portal-admin.sqlite');
+  await writeFile(databasePath, '', { mode: 0o600 });
+  const key = randomBytes(32);
+  const oldKey = process.env.BACKEND_SECRET;
+  process.env.BACKEND_SECRET = key.toString('base64');
+  const configuration = (pah: boolean, fileOwned = false) => ({
+    permission: { enabled: true },
+    ansible: {
+      portal: { settings: { enabled: true, pah: { enabled: pah } } },
+      ...(fileOwned && { rhaap: { baseUrl: 'https://operator.example.test' } }),
+    },
+    backend: {
+      baseUrl: 'http://127.0.0.1:7007',
+      database: {
+        client: 'better-sqlite3',
+        connection: ':memory:',
+        plugin: {
+          'portal-admin': {
+            connection: { directory, filename: 'portal-admin.sqlite' },
+          },
+        },
+      },
+    },
+    catalog: {
+      providers: {
+        rhaap: {
+          development: {
+            sync: {
+              orgsUsersTeams: {
+                schedule: {
+                  frequency: { minutes: 60 },
+                  timeout: { minutes: 15 },
+                },
+              },
+            },
+          },
+        },
+        content: {
+          development: {
+            ...(fileOwned && {
+              sync: {
+                pahCollections: {
+                  repositories: [{ name: 'operator-repository' }],
+                },
+              },
+            }),
+          },
+        },
+      },
+    },
+  });
+  const logger = mockServices.logger.mock();
+  const permissions = mockServices.permissions.mock();
+  let editable = true;
+  permissions.authorize.mockImplementation(async queries =>
+    queries.map(query => ({
+      result:
+        editable || query.permission.name === portalSettingsReadPermission.name
+          ? AuthorizeResult.ALLOW
+          : AuthorizeResult.DENY,
+    })),
+  );
+  const start = async (pah: boolean, fileOwned = false) => {
+    const boot = await loadPortalBoot(
+      StaticConfigSource.create({
+        context: 'operator.yaml',
+        data: configuration(pah, fileOwned),
+      }),
+      logger,
+    );
+    const backend = await startTestBackend({
+      features: [
+        createServiceFactory({
+          service: portalBootRef,
+          deps: {},
+          factory: () => boot,
+        }),
+        verifyPortalSettings,
+        mockServices.rootConfig.factory({ data: boot.config.get() }),
+        mockServices.httpAuth.factory({
+          defaultCredentials: mockCredentials.none(),
+        }),
+        permissions.factory,
+      ],
+    });
+    const api = request(backend.server);
+    const execute = (id: string, body: object = {}) =>
+      api
+        .post(`/api/portal-admin/settings/${id}`)
+        .set('Authorization', mockCredentials.user.header())
+        .send(body);
+    return { boot, backend, execute, api };
+  };
+
+  try {
+    await withSettingsDatabase(
+      new ConfigReader(configuration(true)),
+      logger,
+      async db => {
+        await migrateSettings(db);
+        await db.transaction(trx =>
+          saveSetupRevision(trx, 'development', initial, key),
+        );
+      },
+    );
+    let savedRevision: string;
+    const current = await start(true);
+    try {
+      await current.api
+        .post(
+          `/api/portal-admin/settings/${aapConnectionSettings.getOperationId}`,
+        )
+        .expect(401);
+      const read = await current
+        .execute(aapConnectionSettings.getOperationId)
+        .expect(200);
+      expect(read.body.fields.token.secretPresent).toBe(true);
+      expect(read.text).not.toContain(initial.token);
+      expect(read.text).not.toContain(initial.clientSecret);
+      editable = false;
+      await current
+        .execute(aapConnectionSettings.saveOperationId, {
+          expectedRevision: read.body.revision,
+          patch: { clientId: 'denied' },
+        })
+        .expect(403);
+      editable = true;
+      const aap = await current
+        .execute(aapConnectionSettings.saveOperationId, {
+          expectedRevision: read.body.revision,
+          patch: { baseUrl: 'https://changed.example.test', token: '' },
+        })
+        .expect(200);
+      await current
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: read.body.revision,
+          patch: { name: 'validated', frequency: 60, timeout: 10 },
+        })
+        .expect(409);
+      const pah = await current
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: aap.body.revision,
+          patch: { name: 'validated', frequency: 60, timeout: 10 },
+        })
+        .expect(200);
+      const nextPah = await current
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: pah.body.revision,
+          patch: { name: 'published', frequency: 30, timeout: 5 },
+        })
+        .expect(200);
+      savedRevision = nextPah.body.revision;
+      expect(nextPah.body.pendingRestart).toBe(true);
+    } finally {
+      await current.backend.stop();
+    }
+
+    const restarted = await start(true);
+    try {
+      const [aap] = readAapApiEntityConfigs(
+        restarted.boot.config,
+        'orgsUsersTeams',
+      );
+      expect(aap.baseUrl).toBe('https://changed.example.test');
+      expect(aap.token).toBe(initial.token);
+      const [pah] = runWithCatalogProvidersConfigRoot(
+        CATALOG_PROVIDERS_CONTENT,
+        () => readPahProviderConfigs(restarted.boot.config),
+      );
+      expect(
+        pah.pahRepositories.map(repository => [
+          repository.name,
+          repository.schedule?.frequency,
+        ]),
+      ).toEqual([
+        ['validated', { minutes: 60 }],
+        ['published', { minutes: 30 }],
+      ]);
+      const read = await restarted
+        .execute(pahRepositorySettings.getOperationId)
+        .expect(200);
+      expect(read.body).toMatchObject({
+        revision: savedRevision,
+        pendingRestart: false,
+      });
+    } finally {
+      await restarted.backend.stop();
+    }
+
+    const disabled = await start(false);
+    try {
+      await disabled.execute(aapConnectionSettings.getOperationId).expect(200);
+      await disabled.execute(pahRepositorySettings.getOperationId).expect(404);
+      await disabled
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: savedRevision,
+          patch: { name: 'blocked', frequency: 10, timeout: 5 },
+        })
+        .expect(404);
+      expect(
+        runWithCatalogProvidersConfigRoot(CATALOG_PROVIDERS_CONTENT, () =>
+          readPahProviderConfigs(disabled.boot.config),
+        ),
+      ).toEqual([]);
+    } finally {
+      await disabled.backend.stop();
+    }
+
+    const restored = await start(true, true);
+    try {
+      const read = await restored
+        .execute(pahRepositorySettings.getOperationId)
+        .expect(200);
+      expect(read.body.fields.repositories).toMatchObject({
+        source: 'file',
+        locked: true,
+      });
+      await restored
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: savedRevision,
+          patch: { name: 'blocked', frequency: 10, timeout: 5 },
+        })
+        .expect(400);
+      await restored
+        .execute(aapConnectionSettings.saveOperationId, {
+          expectedRevision: savedRevision,
+          patch: { baseUrl: 'https://blocked.example.test' },
+        })
+        .expect(400);
+      const state = await withSettingsDatabase(
+        restored.boot.config,
+        logger,
+        readSelection,
+      );
+      expect(state.selected_revision).toBe(savedRevision);
+    } finally {
+      await restored.backend.stop();
+    }
+
+    const reopened = await loadPortalBoot(
+      StaticConfigSource.create({
+        context: 'operator.yaml',
+        data: configuration(true),
+      }),
+      logger,
+    );
+    expect(
+      runWithCatalogProvidersConfigRoot(CATALOG_PROVIDERS_CONTENT, () =>
+        readPahProviderConfigs(reopened.config),
+      )[0].pahRepositories.map(repository => repository.name),
+    ).toEqual(['validated', 'published']);
+  } finally {
+    if (oldKey === undefined) delete process.env.BACKEND_SECRET;
+    else process.env.BACKEND_SECRET = oldKey;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

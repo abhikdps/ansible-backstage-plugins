@@ -13,6 +13,8 @@ import {
   compatWrapper,
   convertLegacyRouteRef,
 } from '@backstage/core-compat-api';
+import { aapConnectionSettings } from '@ansible/aap-common';
+import { AdminSettingsBlueprint } from '@ansible/portal-extension-api/alpha';
 import { AnsibleLogo } from './components/AnsibleLogo';
 import { rootRouteRef } from './routes';
 
@@ -22,6 +24,10 @@ const ansiblePlugin: FrontendPlugin = createFrontendPlugin({
     root: convertLegacyRouteRef(rootRouteRef),
   },
   extensions: [
+    AdminSettingsBlueprint.make({
+      name: 'aap-connection',
+      params: { settings: aapConnectionSettings },
+    }),
     PageBlueprint.make({
       params: {
         path: '/ansible',

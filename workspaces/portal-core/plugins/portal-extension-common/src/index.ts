@@ -51,3 +51,8 @@ export { joinUrlFragment, parseScmRepoUrl } from './repositoryUrls';
 export type { ScmRepoParts } from './repositoryUrls';
 
 export { SCM_INTEGRATION_AUTH_FAILED_CODE } from './scmErrors';
+export {
+  portalSettingsReadPermission,
+  portalSettingsUpdatePermission,
+} from './adminSettings';
+export type { AdminSettingsState, AdminSettingsSaved } from './adminSettings';

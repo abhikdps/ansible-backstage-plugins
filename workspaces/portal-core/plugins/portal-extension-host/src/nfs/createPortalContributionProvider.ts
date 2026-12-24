@@ -6,6 +6,7 @@ import {
 import { createApiFactory, errorApiRef } from '@backstage/core-plugin-api';
 import {
   portalContributionsApiRef,
+  adminSettingsDataRef,
   pageAccessDataRef,
   appProfileMenuItemDataRef,
   entityDetailTabDataRef,
@@ -38,6 +39,7 @@ export function createPortalContributionProvider(hostApiVersion = '0.1.0') {
   return ApiBlueprint.makeWithOverrides({
     name: 'contributions',
     inputs: {
+      adminSettings: createExtensionInput([adminSettingsDataRef]),
       pageAccess: createExtensionInput([pageAccessDataRef]),
       entityWorkflows: createExtensionInput([entityWorkflowDataRef]),
       appProfileMenuItems: createExtensionInput([appProfileMenuItemDataRef]),
@@ -75,7 +77,23 @@ export function createPortalContributionProvider(hostApiVersion = '0.1.0') {
           ownerPlugin: input.node.spec.plugin.id,
         })),
       );
+      const settings = inputs.adminSettings.map(input => ({
+        ...input.get(adminSettingsDataRef),
+        ownerPlugin: input.node.spec.plugin.id,
+      }));
       const contributions = Object.freeze({
+        adminSettings: Object.freeze(
+          settings.filter(item => {
+            const { id, getOperationId, saveOperationId } = item.settings;
+            return (
+              [id, getOperationId, saveOperationId].every(value =>
+                value.startsWith(`${item.ownerPlugin}.`),
+              ) &&
+              getOperationId !== saveOperationId &&
+              settings.filter(other => other.settings.id === id).length === 1
+            );
+          }),
+        ),
         pageAccess: Object.freeze(pageAccess.rules),
         pageAccessErrors: Object.freeze(pageAccess.errors),
         entityWorkflows,

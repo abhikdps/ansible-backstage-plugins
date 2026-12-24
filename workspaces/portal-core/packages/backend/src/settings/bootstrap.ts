@@ -10,13 +10,19 @@ import {
 import { DatabaseManager } from '@backstage/backend-defaults/database';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
 import { ConfigReader, type Config } from '@backstage/config';
-import { ConfigSources, type ConfigSource } from '@backstage/config-loader';
+import {
+  ConfigSources,
+  type ConfigSource,
+  type ConfigSourceData,
+} from '@backstage/config-loader';
 import {
   checkLocalSettingsDatabase,
   hasCompleteAapConfig,
   SETUP_PLUGIN_ID,
 } from '../setup/config';
 import { settingsKey } from './crypto';
+import { settingsOwners } from './owners';
+import { mountAdminSettings } from './adminRouter';
 import {
   readRevision,
   readSelection,
@@ -30,6 +36,7 @@ type PortalBoot = {
   config: Config;
   revision?: string;
   sources?: Record<string, ConfigOrigin>;
+  operatorSources?: ConfigSourceData[];
 };
 
 export const portalBootRef = createServiceRef<PortalBoot>({
@@ -122,45 +129,27 @@ export async function loadPortalBoot(
       );
     }
 
-    const { baseUrl, token, clientId, clientSecret } = saved.settings;
-    const effective = ConfigReader.fromConfigs([
-      {
-        context: 'portal-settings',
-        data: {
-          ansible: { rhaap: { baseUrl, token } },
-          auth: {
-            providers: {
-              rhaap: {
-                [environment]: { host: baseUrl, clientId, clientSecret },
-              },
-            },
-          },
-        },
-      },
-      ...sourcesAtBoot,
-    ]);
+    const owners = settingsOwners(sourcesAtBoot, environment);
+    const effective = owners.effective(saved.document);
     if (!hasCompleteAapConfig(effective)) {
       throw new Error(
         'The selected portal revision and operator configuration do not supply a complete AAP configuration.',
       );
     }
 
-    const env = ConfigReader.fromConfigs(
-      sourcesAtBoot.filter(item => item.context === 'env'),
-    );
-    const keys = [
-      'ansible.rhaap.baseUrl',
-      'ansible.rhaap.token',
-      ...['host', 'clientId', 'clientSecret'].map(
-        key => `auth.providers.rhaap.${environment}.${key}`,
-      ),
-    ];
     const sources: Record<string, ConfigOrigin> = {};
-    for (const key of keys) {
-      const fallback = config.has(key) ? 'file' : 'database';
-      sources[key] = env.has(key) ? 'environment' : fallback;
+    for (const paths of Object.values(owners.aapPaths)) {
+      for (const path of paths) {
+        const sourceType = owners.field([path]).source;
+        sources[path] = sourceType === 'default' ? 'database' : sourceType;
+      }
     }
-    return { config: effective, revision, sources };
+    return {
+      config: effective,
+      revision,
+      sources,
+      operatorSources: sourcesAtBoot,
+    };
   });
 }
 
@@ -184,8 +173,8 @@ export const portalRootConfigFactory = createServiceFactory({
 export const verifyPortalSettings = createBackendFeatureLoader({
   deps: { boot: portalBootRef },
   *loader({ boot }) {
-    const { revision, sources } = boot;
-    if (!revision) {
+    const { revision, sources, operatorSources } = boot;
+    if (!revision || !operatorSources) {
       return;
     }
     yield createBackendPlugin({
@@ -196,9 +185,35 @@ export const verifyPortalSettings = createBackendFeatureLoader({
             database: coreServices.database,
             lifecycle: coreServices.rootLifecycle,
             logger: coreServices.logger,
+            router: coreServices.httpRouter,
+            httpAuth: coreServices.httpAuth,
+            permissions: coreServices.permissions,
+            registry: coreServices.permissionsRegistry,
           },
-          async init({ database, lifecycle, logger }) {
+          async init({
+            database,
+            lifecycle,
+            logger,
+            router,
+            httpAuth,
+            permissions,
+            registry,
+          }) {
             const db = await database.getClient();
+            if (boot.config.getOptionalBoolean('permission.enabled')) {
+              mountAdminSettings({
+                db,
+                router,
+                httpAuth,
+                permissions,
+                registry,
+                operatorSources,
+                logger,
+                environment:
+                  boot.config.getOptionalString('auth.environment') ??
+                  'development',
+              });
+            }
             lifecycle.addStartupHook(async () => {
               await verifyRevision(db, revision);
               logger.info('Portal settings revision verified at startup', {

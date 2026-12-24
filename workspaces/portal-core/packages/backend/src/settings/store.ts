@@ -1,13 +1,15 @@
+import type { AapConnectionValues } from '@ansible/aap-common';
+import type { PahScheduleEdit } from '@ansible/automation-content-common';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '@backstage/backend-plugin-api';
 import { decryptSettings, encryptSettings } from './crypto';
 
 export type SettingsDb = Awaited<ReturnType<DatabaseService['getClient']>>;
-export type AapSettings = {
-  baseUrl: string;
-  token: string;
-  clientId: string;
-  clientSecret: string;
+export type AapSettings = AapConnectionValues;
+export type SettingsDocument = {
+  version: 2;
+  aap: AapSettings;
+  pah?: PahScheduleEdit[];
 };
 
 const revisions = 'portal_config_revisions';
@@ -89,10 +91,15 @@ export async function readRevision(db: SettingsDb, id: string, key: Buffer) {
   if (!row) {
     throw new Error('The selected portal settings revision is missing.');
   }
-  const settings: AapSettings = JSON.parse(
+  const payload: AapSettings | SettingsDocument = JSON.parse(
     decryptSettings(key, id, row.encrypted_config),
   );
-  return { environment: row.environment, settings };
+  const document: SettingsDocument =
+    'version' in payload ? payload : { version: 2, aap: payload };
+  if (document.version !== 2) {
+    throw new Error('Unsupported portal settings revision format.');
+  }
+  return { environment: row.environment, document };
 }
 
 export async function saveSetupRevision(
@@ -114,6 +121,29 @@ export async function saveSetupRevision(
     .update({ mode: 'revision', selected_revision: id });
   if (updated !== 1) {
     throw new SettingsConflict('Setup already has a saved revision.');
+  }
+  return id;
+}
+
+export async function saveAdminRevision(
+  transaction: SettingsDb,
+  expected: string,
+  environment: string,
+  document: SettingsDocument,
+  key: Buffer,
+) {
+  const id = randomUUID();
+  await transaction(revisions).insert({
+    id,
+    environment,
+    encrypted_config: encryptSettings(key, id, JSON.stringify(document)),
+    created_at: Date.now(),
+  });
+  const updated = await transaction(selection)
+    .where({ id: 1, mode: 'revision', selected_revision: expected })
+    .update({ selected_revision: id });
+  if (updated !== 1) {
+    throw new SettingsConflict('Settings changed. Reload before saving.');
   }
   return id;
 }

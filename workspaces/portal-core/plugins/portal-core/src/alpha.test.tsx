@@ -43,6 +43,8 @@ it('keeps the contribution APIs without a duplicate Portal catalog or entity UI'
   expect(extensions.map(extension => extension.id)).toEqual([
     'app-root-element:portal/theme-baseline',
     'page:portal/landing',
+    'page:portal/admin-settings',
+    'page-access:portal/admin-settings',
     'api:portal/contributions',
     'api:portal/operations',
     'api:portal/entitlements',

@@ -5,6 +5,12 @@ import {
   PageBlueprint,
   AppRootElementBlueprint,
 } from '@backstage/frontend-plugin-api';
+import { configApiRef } from '@backstage/core-plugin-api';
+import { permissionApiRef } from '@backstage/plugin-permission-react';
+import {
+  PageAccessBlueprint,
+  portalSettingsReadPermission,
+} from '@ansible/portal-extension-api/alpha';
 import CssBaseline from '@material-ui/core/CssBaseline';
 import { compatWrapper } from '@backstage/core-compat-api';
 import { createPortalContributionProvider } from '@ansible/portal-extension-host/alpha';
@@ -35,6 +41,38 @@ export default createFrontendPlugin({
         loader: async () => {
           const { PortalLandingPage } = await import('./PortalLandingPage');
           return compatWrapper(<PortalLandingPage />);
+        },
+      },
+    }),
+    PageBlueprint.make({
+      name: 'admin-settings',
+      params: {
+        path: '/admin/settings',
+        noHeader: true,
+        title: 'Portal configuration',
+        loader: async () => {
+          const { AdminSettingsPage } = await import(
+            '@ansible/portal-extension-host/alpha'
+          );
+          return compatWrapper(<AdminSettingsPage />);
+        },
+      },
+    }),
+    PageAccessBlueprint.make({
+      name: 'admin-settings',
+      params: {
+        page: 'page:portal/admin-settings',
+        authorization: {
+          type: 'custom',
+          async check({ apis }) {
+            const config = apis.get(configApiRef);
+            if (!config?.getOptionalBoolean('ansible.portal.settings.enabled'))
+              return false;
+            const decision = await apis
+              .get(permissionApiRef)
+              ?.authorize({ permission: portalSettingsReadPermission });
+            return decision?.result === 'ALLOW';
+          },
         },
       },
     }),

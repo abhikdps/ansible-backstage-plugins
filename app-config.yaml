@@ -74,6 +74,9 @@ portal:
         title: Administration
         placement: bottom
         children:
+          - id: portal-settings
+            page: page:portal/admin-settings
+            title: Portal configuration
           - id: rbac
             path: /rbac
             title: RBAC
@@ -330,6 +333,7 @@ permission:
       - catalog
       - scaffolder
       - permission
+      - portal-admin
       - automation-content
       - compliance
     # Multi-org RBAC examples (uncomment when configuring 2+ orgs):

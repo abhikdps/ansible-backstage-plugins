@@ -92,3 +92,10 @@ export {
   eeRepositoryEntityName,
   eeRepositoryEntityRef,
 } from './eeRepositoryIdentity';
+export {
+  pahRepositorySettings,
+  pahSettingsEnabledKey,
+  pahRepositoryPath,
+  validPahSchedule,
+} from './adminSettings';
+export type { PahScheduleEdit } from './adminSettings';

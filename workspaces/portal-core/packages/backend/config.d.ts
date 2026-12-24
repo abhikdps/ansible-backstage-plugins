@@ -2,8 +2,16 @@ export interface Config {
   ansible?: {
     portal?: {
       settings?: {
-        /** Load locally saved AAP settings from the portal-admin database. */
+        /** Load locally saved settings from the portal-admin database.
+         * @visibility frontend
+         */
         enabled?: boolean;
+        pah?: {
+          /** Enable the local PAH settings contributor and its saved values.
+           * @visibility frontend
+           */
+          enabled?: boolean;
+        };
       };
       onboarding?: {
         /** Enable the local portal setup flow. */

@@ -1,6 +1,6 @@
 # Portal onboarding and extensible administration
 
-**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the local results and remaining deployment validation. Phases 1 and 2 have been verified locally. Phase 3 is pending review.
+**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the local results and remaining deployment validation. Phases 1 through 3 have been verified locally. Phase 4 is pending review.
 
 Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience. Plugin owners contribute their settings through the SDK and retain their domain logic. A new contributor should require only its own package changes and deployment or application composition.
 
@@ -136,6 +136,24 @@ The settings model, source precedence, and existing Backstage consumers apply do
 | Rollback | An incorrect key blocked startup and kept enrollment closed. The offline recovery command exited successfully after selecting the operator-file baseline. The backend restarted from that baseline and preserved the saved revision. The automated test also restored a previous verified revision after a later test candidate failed to decrypt. |
 
 The SQLite file is explicitly provisioned for a fresh profile. Missing storage fails closed on subsequent boots. The settings-enabled local profile registers guest authentication when the operator explicitly configures it. All 105 backend tests passed, along with type checking and formatting. Backend lint reported zero errors and two existing warnings. The loopback fixture verified configuration consumption and OAuth initiation. Live administrator sign-in and the RHDH integration remain deployment checks.
+
+## Phase 3 local SDK design
+
+A native settings blueprint attaches the existing settings manifest to Portal Core's contribution provider. Portal Core supplies a settings page. The AAP owner supplies a schema-generated connection form, and Content Management supplies an editor for one PAH repository schedule at a time. The SDK stays experimental through the third-owner check.
+
+The host-wide settings API resolves installed section and operation IDs and checks separate Backstage read and edit permissions. It returns effective values, source locks, and secret presence without sending credentials. Saves require the selected revision. They merge permitted fields, preserve omitted secrets and unrelated PAH repositories, and queue a revision for manual restart.
+
+The local startup loader reads the original AAP-only revision format and versioned AAP and PAH revisions. The local deployment controls PAH settings enablement. Disabling it removes the native section, rejects its operations, and skips saved PAH values at startup. Operator-owned PAH configuration follows the existing catalog provider rules.
+
+### Phase 3 local verification
+
+| Check | Result |
+| --- | --- |
+| AAP restart | The authorized save test started from a Phase 2 AAP-only revision, changed the base URL, preserved the service credential, rejected a stale revision, and restarted with the new URL in the existing AAP config reader. A separate bundled-backend smoke test used a seeded revision and observed its OAuth client ID and AAP service credential against a loopback fixture. |
+| PAH restart | Two authorized saves preserved both repository schedules. The existing PAH reader resolved both after restart through the split content root. The bundled backend requested the saved repository from the loopback fixture. Operator-file ownership of the repository array blocked writes. |
+| Contributor disablement | The native test kept AAP visible with PAH enabled, disabled, or absent. The disabled backend returned 404 for PAH reads and writes and omitted its saved repositories from effective config. A loopback process restart made AAP requests without PAH repository requests, and re-enabling restored PAH requests. |
+
+The backend suite passed 106 tests. Portal Core and the extension host passed 104 tests across the tested suites. Type checking and lint on changed TypeScript passed. This slice uses an existing saved AAP revision, a locally configured PAH contributor and a manual restart. Downstream RHDH packaging and the third-owner SDK check remain open.
 
 ## Ownership and package boundaries
 

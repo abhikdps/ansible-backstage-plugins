@@ -1,4 +1,20 @@
 export interface Config {
+  ansible?: {
+    portal?: {
+      settings?: {
+        /** Enable portal settings administration.
+         * @visibility frontend
+         */
+        enabled?: boolean;
+        pah?: {
+          /** Enable the PAH settings contribution.
+           * @visibility frontend
+           */
+          enabled?: boolean;
+        };
+      };
+    };
+  };
   portal?: {
     /** Exact installed NFS page path, relative to the app base URL.
      * Defaults to /create when installed. Unavailable or invalid

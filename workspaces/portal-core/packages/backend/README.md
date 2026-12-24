@@ -145,3 +145,34 @@ PORTAL_SETTINGS_RECOVERY=last-good yarn workspace backend settings:recover \
 Include any additional operator config files in the recovery command. After the
 command reports the recovery selection, start the backend with its normal entry
 point. Recovery preserves the saved revisions.
+
+### Edit saved settings from the local portal
+
+After the backend loads a saved AAP revision, sign in to the native portal as
+an administrator with `portal.settings.read` and `portal.settings.update`.
+Open **Administration → Portal configuration**. The AAP section shows which
+values are controlled by operator configuration. Credential fields accept
+replacement values and preserve the stored credentials when left blank.
+
+Install the Content Management frontend contribution and enable the matching
+local backend switch to edit PAH schedules.
+
+```yaml
+ansible:
+  portal:
+    settings:
+      enabled: true
+      pah:
+        enabled: true
+```
+
+The PAH editor uses the active catalog configuration root and the provider
+named for the active auth environment. A repository array declared in operator
+configuration is read-only here. An explicit PAH provider disablement in
+operator configuration also takes precedence. Set `pah.enabled` to false and
+restart to remove the editor, its operations, and the saved PAH values from
+effective configuration. Saved revisions remain available for re-enablement.
+
+Both editors queue changes for a manual backend restart. Reload a section when
+the revision changes. The local Phase 3 administration API uses an existing
+saved AAP revision as its starting point.

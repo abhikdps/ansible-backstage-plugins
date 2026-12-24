@@ -1,3 +1,4 @@
+import type { AdminSettingsDescriptor } from './AdminSettingsBlueprint';
 import type { PageAccessDescriptor } from './PageAccessBlueprint';
 import type { EntityWorkflowDescriptor } from './EntityWorkflowBlueprint';
 import { createApiRef } from '@backstage/core-plugin-api';
@@ -16,6 +17,7 @@ import type {
 
 /** Immutable NFS inputs, scoped to one app's API holder, not a registration singleton. */
 export interface PortalContributionsApi {
+  readonly adminSettings?: readonly AdminSettingsDescriptor[];
   readonly pageAccess?: readonly PageAccessDescriptor[];
   /** Rejected declarations. Missing page IDs require all discovery to fail closed. */
   readonly pageAccessErrors?: readonly {

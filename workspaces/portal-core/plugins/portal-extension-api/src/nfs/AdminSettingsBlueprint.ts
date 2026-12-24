@@ -1,0 +1,42 @@
+import type { ComponentType } from 'react';
+import {
+  createExtensionBlueprint,
+  createExtensionDataRef,
+} from '@backstage/frontend-plugin-api';
+import type {
+  AdminSettingsState,
+  SettingsContribution,
+} from '@ansible/portal-extension-common';
+import { PORTAL_CONTRIBUTIONS_ATTACHMENT } from './contributions';
+
+export interface AdminSettingsEditorProps {
+  state: AdminSettingsState;
+  save(patch: Record<string, unknown>): Promise<void>;
+}
+
+export interface AdminSettingsParams {
+  settings: SettingsContribution;
+  enabledByConfig?: string;
+  loadEditor?: () => Promise<ComponentType<AdminSettingsEditorProps>>;
+}
+
+export type AdminSettingsDescriptor = AdminSettingsParams & {
+  ownerPlugin: string;
+};
+
+export const adminSettingsDataRef =
+  createExtensionDataRef<AdminSettingsDescriptor>().with({
+    id: 'ansible.portal.admin-settings.v1',
+  });
+
+/** Experimental host-wide settings section scoped to its native plugin owner. */
+export const AdminSettingsBlueprint = createExtensionBlueprint({
+  kind: 'admin-settings',
+  attachTo: { id: PORTAL_CONTRIBUTIONS_ATTACHMENT, input: 'adminSettings' },
+  output: [adminSettingsDataRef],
+  factory(params: AdminSettingsParams, { node }) {
+    return [
+      adminSettingsDataRef({ ...params, ownerPlugin: node.spec.plugin.id }),
+    ];
+  },
+});

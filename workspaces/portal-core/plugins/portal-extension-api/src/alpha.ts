@@ -93,3 +93,16 @@ export type {
   PageAccessDescriptor,
   PageAccessParams,
 } from './nfs/PageAccessBlueprint';
+export {
+  AdminSettingsBlueprint,
+  adminSettingsDataRef,
+} from './nfs/AdminSettingsBlueprint';
+export type {
+  AdminSettingsDescriptor,
+  AdminSettingsEditorProps,
+} from './nfs/AdminSettingsBlueprint';
+export { portalSettingsReadPermission } from '@ansible/portal-extension-common';
+export type {
+  AdminSettingsState,
+  AdminSettingsSaved,
+} from '@ansible/portal-extension-common';

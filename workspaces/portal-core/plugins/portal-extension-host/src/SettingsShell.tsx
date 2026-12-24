@@ -88,6 +88,9 @@ export interface SettingsShellProps<T extends Record<string, unknown>> {
 
   /** If true, the Save button and form fields are disabled. */
   readOnly?: boolean;
+
+  /** Prefix field IDs when more than one settings form is mounted. */
+  idPrefix?: string;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -133,6 +136,7 @@ export function SettingsShell<T extends Record<string, unknown>>({
   saveLabel = 'Save',
   resetLabel = 'Reset to saved',
   readOnly = false,
+  idPrefix,
 }: Readonly<SettingsShellProps<T>>) {
   const classes = useStyles();
   const alertApi = useApi(alertApiRef);
@@ -215,6 +219,7 @@ export function SettingsShell<T extends Record<string, unknown>>({
         validator={validator as any}
         onChange={handleChange as any}
         onSubmit={handleSubmit as any}
+        idPrefix={idPrefix}
         disabled={readOnly || saving}
       >
         {/* Custom action bar — suppresses RJSF's default Submit button */}

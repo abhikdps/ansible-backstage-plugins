@@ -23,3 +23,4 @@ export { createPortalScaffolderModule } from './nfs/createPortalScaffolderModule
 export { resolveEntityWorkflowReturnPath } from './nfs/entityWorkflows';
 
 export { usePageAccess } from './nfs/usePageAccess';
+export { AdminSettingsPage } from './nfs/AdminSettingsPage';

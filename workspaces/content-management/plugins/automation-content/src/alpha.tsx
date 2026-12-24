@@ -1,3 +1,7 @@
+import {
+  pahRepositorySettings,
+  pahSettingsEnabledKey,
+} from '@ansible/automation-content-common';
 import ExtensionIcon from '@mui/icons-material/Extension';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import {
@@ -27,6 +31,7 @@ import {
 } from '@ansible/automation-content-common/eeRepository';
 import {
   PageAccessBlueprint,
+  AdminSettingsBlueprint,
   createPortalScaffolderFieldBlueprints,
   EntityDetailTabBlueprint,
   useNativeTemplateRoute,
@@ -104,6 +109,15 @@ const automationContentPlugin: FrontendPlugin = createFrontendPlugin({
     templates: templatesRouteRef,
   },
   extensions: [
+    AdminSettingsBlueprint.make({
+      name: 'pah-repository',
+      params: {
+        settings: pahRepositorySettings,
+        enabledByConfig: pahSettingsEnabledKey,
+        loadEditor: async () =>
+          (await import('./components/PahSettingsEditor')).PahSettingsEditor,
+      },
+    }),
     legacyEeBookmarks,
     ...(
       [
