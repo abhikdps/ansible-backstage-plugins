@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ConfigReader } from '@backstage/config';
-import { configApiRef } from '@backstage/core-plugin-api';
+import { configApiRef, discoveryApiRef } from '@backstage/core-plugin-api';
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import { SignInPage } from './SignInPage';
 import { AapAuthApiType, rhAapAuthApiRef } from '../../api';
@@ -28,11 +28,22 @@ describe('SignInPage', () => {
     authApi: jest.Mocked<AapAuthApiType>,
     onSignInSuccess = jest.fn(),
     routeEntries?: string[],
+    lifecycle = false,
   ) => {
     await renderInTestApp(
       <TestApiProvider
         apis={[
-          [configApiRef, new ConfigReader({ app: { title: 'Test Portal' } })],
+          [
+            configApiRef,
+            new ConfigReader({
+              app: { title: 'Test Portal' },
+              ansible: { portal: { authLifecycle: { enabled: lifecycle } } },
+            }),
+          ],
+          [
+            discoveryApiRef,
+            { getBaseUrl: async () => 'https://portal.test/api/auth' },
+          ],
           [rhAapAuthApiRef, authApi],
         ]}
       >
@@ -141,5 +152,129 @@ describe('SignInPage', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  describe('Portal authentication handoff', () => {
+    const response = (body: object) => ({ ok: true, json: async () => body });
+    const base = 'https://portal.test/api/auth/rhaap/lifecycle';
+    const originalFetch = globalThis.fetch;
+    let fetchMock: jest.Mock;
+
+    beforeEach(() => {
+      fetchMock = jest.fn();
+      globalThis.fetch = fetchMock;
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('asks the operator to complete handoff after the OAuth callback', async () => {
+      fetchMock.mockResolvedValueOnce(
+        response({
+          ready: false,
+          recoveryAvailable: false,
+          recoveryClaimed: false,
+        }),
+      );
+      fetchMock.mockResolvedValueOnce(response({}));
+      const authApi = createAuthApi();
+      authApi.getBackstageIdentity.mockResolvedValue(identity);
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        undefined,
+        true,
+      );
+
+      const signIn = await screen.findByRole('button', {
+        name: 'Sign in with AAP',
+      });
+      expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
+      await userEvent.click(signIn);
+      const complete = await screen.findByRole('button', {
+        name: 'Complete setup',
+      });
+      expect(onSignInSuccess).not.toHaveBeenCalled();
+      await userEvent.click(complete);
+      await waitFor(() => expect(onSignInSuccess).toHaveBeenCalledTimes(1));
+      expect(fetchMock).toHaveBeenCalledWith(`${base}/handoff`, {
+        credentials: 'include',
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token' },
+      });
+    });
+
+    it('shows an explicit sign-in action after logout without starting a popup', async () => {
+      fetchMock.mockResolvedValue(
+        response({
+          ready: true,
+          recoveryAvailable: false,
+          recoveryClaimed: false,
+        }),
+      );
+      const authApi = createAuthApi();
+      authApi.getBackstageIdentity
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(identity);
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        undefined,
+        true,
+      );
+
+      const signIn = await screen.findByRole('button', {
+        name: 'Sign in with AAP',
+      });
+      expect(authApi.getBackstageIdentity).toHaveBeenCalledTimes(1);
+      expect(authApi.getBackstageIdentity).toHaveBeenCalledWith({
+        optional: true,
+      });
+      expect(onSignInSuccess).not.toHaveBeenCalled();
+      await userEvent.click(signIn);
+      await waitFor(() => expect(onSignInSuccess).toHaveBeenCalledTimes(1));
+      expect(authApi.getBackstageIdentity).toHaveBeenLastCalledWith({
+        instantPopup: true,
+      });
+    });
+
+    it('opens recovery without supplying a Backstage identity', async () => {
+      fetchMock.mockResolvedValueOnce(
+        response({
+          ready: false,
+          recoveryAvailable: true,
+          recoveryClaimed: false,
+        }),
+      );
+      fetchMock.mockResolvedValueOnce(response({}));
+      fetchMock.mockResolvedValueOnce(
+        response({
+          ready: false,
+          recoveryAvailable: false,
+          recoveryClaimed: true,
+        }),
+      );
+      const authApi = createAuthApi();
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        undefined,
+        true,
+      );
+
+      await userEvent.type(
+        await screen.findByLabelText(/Recovery credential/),
+        'fixture-secret',
+      );
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Open recovery' }),
+      );
+      expect(
+        await screen.findByRole('button', { name: 'Close recovery' }),
+      ).toBeVisible();
+      expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
+      expect(onSignInSuccess).not.toHaveBeenCalled();
+    });
   });
 });

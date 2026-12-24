@@ -1032,7 +1032,9 @@ export class AAPClient implements IAAPService {
    * @throws {AuthenticationError} If AAP returns 401 (session expired / token revoked).
    * @throws {Error} If the request fails due to network issues or non-401 HTTP errors.
    */
-  public async fetchProfile(token: string): Promise<PassportProfile> {
+  public async fetchProfile(
+    token: string,
+  ): Promise<PassportProfile & { isAapSuperuser?: boolean }> {
     this.logger.info(
       `[${this.pluginLogName}]: Fetching profile data from RH AAP.`,
     );
@@ -1071,6 +1073,7 @@ export class AAPClient implements IAAPService {
         email: string;
         first_name: string;
         last_name: string;
+        is_superuser?: boolean;
       }[];
     };
     let userData;
@@ -1089,11 +1092,12 @@ export class AAPClient implements IAAPService {
       provider: 'AAP oauth2',
       id: userData.id ? userData.id.toString() : '',
       username: userData.username,
+      ...(userData.is_superuser === true && { isAapSuperuser: true }),
       email: userData.email,
       displayName: `${userData?.first_name ? userData.first_name : ''} ${
         userData?.last_name ? userData.last_name : ''
       }`,
-    } as PassportProfile;
+    };
   }
 
   /**

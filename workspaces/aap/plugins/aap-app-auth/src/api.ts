@@ -9,6 +9,7 @@ import {
   type OAuthRequestApi,
 } from '@backstage/core-plugin-api';
 import { OAuth2 } from '@backstage/core-app-api';
+import { ConfigReader } from '@backstage/config';
 import {
   rhAapAuthApiRef,
   type AapAuthApi as AapAuthApiType,
@@ -34,7 +35,12 @@ export const AapAuthApi: ApiFactory<
   },
   factory: ({ discoveryApi, oauthRequestApi, configApi }) =>
     OAuth2.create({
-      configApi,
+      // Handoff proof is bound to the identity returned by the interactive callback.
+      configApi: configApi.getOptionalBoolean(
+        'ansible.portal.authLifecycle.enabled',
+      )
+        ? new ConfigReader({ enableExperimentalRedirectFlow: false })
+        : configApi,
       discoveryApi,
       oauthRequestApi,
       provider: {

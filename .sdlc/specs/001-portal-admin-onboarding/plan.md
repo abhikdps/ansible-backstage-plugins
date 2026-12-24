@@ -1,8 +1,8 @@
 # Portal onboarding and extensible administration
 
-**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the local results and remaining deployment validation. Phases 1 through 3 have been verified locally. Phase 4 is pending review.
+**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the initial experiments. Phases 1 through 4 have been verified locally. Phase 5 is pending review.
 
-Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience. Plugin owners contribute their settings through the SDK and retain their domain logic. A new contributor should require only its own package changes and deployment or application composition.
+Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience through its plugins. Plugin owners contribute their settings through the SDK and retain their domain logic. Downstream RHDH has an immutable base application. Ship the feature through dynamic plugins and supported deployment configuration. A new contributor should require only its own package changes and deployment configuration.
 
 Use proposed host ADRs [001](../../../docs/adrs/host/001-config-storage-and-precedence.md), [002](../../../docs/adrs/host/002-config-boundary-rule.md), [003](../../../docs/adrs/host/003-admin-experience-wizard-and-settings.md), [004](../../../docs/adrs/host/004-auth-and-restart-lifecycle.md) and [005](../../../docs/adrs/host/005-deployment-architecture.md) as the design baseline. Package names, the startup manifest, environment precedence and recovery mechanics below are recommendations to validate.
 
@@ -38,7 +38,7 @@ flowchart TB
     Root -->|"Effective runtime config"| Owners
 ```
 
-The local implementation currently covers the restricted setup path through input validation. The diagram shows the planned end state, including durable settings, restart and rollback, and SDK integration.
+The local implementation covers restricted setup, durable settings, restart and rollback, SDK integration and the authentication handoff. The diagram shows the target deployment architecture.
 
 ## Delivery sequence and review gates
 
@@ -55,7 +55,7 @@ Each row is a separately reviewable milestone. Start locally. Keep the feature o
 | 6 | Administration shell | Verify permission-aware navigation, direct routes, lazy loading and existing RBAC with and without Scaffolder. |
 | 7 | Owner settings and catalog sync | Verify real provider behavior after edits, including namespace compatibility, multi-org selection, shared integrations and sync across sessions. |
 | 8 | CLI and configuration as code | Exercise authorized API and CLI operations, atomic YAML import, redacted export, repeat runs, reset and offline recovery. |
-| 9 | Deployment qualification | Repeat the Phase 0 upgrade matrix on OpenShift and RHEL. Test restart, failed rollout and recovery in each environment. Publish verified operator guidance and SDK examples. |
+| 9 | Deployment qualification | Repeat the Phase 0 upgrade matrix on OpenShift and RHEL. Verify first boot, early settings loading and sign-in through installed plugins and deployment configuration on an unmodified RHDH base image. Test restart, failed rollout and recovery in each environment. Publish verified operator guidance and SDK examples. |
 
 ### Phase 0 experiments
 
@@ -155,14 +155,34 @@ The local startup loader reads the original AAP-only revision format and version
 
 The backend suite passed 106 tests. Portal Core and the extension host passed 104 tests across the tested suites. Type checking and lint on changed TypeScript passed. This slice uses an existing saved AAP revision, a locally configured PAH contributor and a manual restart. Downstream RHDH packaging and the third-owner SDK check remain open.
 
+## Phase 4 plugin design
+
+The existing `auth-backend-module-rhaap-provider` owns the opt-in lifecycle and the existing `aap-app-auth` sign-in extension owns the browser flow. Register the existing AAP sign-in extension through deployment configuration. The local Phase 1–3 startup harness stays in the bundled app. The downstream distribution must package its early settings loader and fresh-start provider gating through supported RHDH deployment hooks. Qualify that integration before the downstream release.
+
+Setup keeps its one-time, setup-only credential. Apply revokes that session and leaves configuration pending restart. Once the selected configuration is running, the sign-in extension offers AAP OAuth and a restricted local recovery entry. A successful interactive AAP callback for an AAP superuser creates short-lived proof tied to the exact Backstage token and effective OAuth configuration. The handoff action also requires Portal Settings read and update permission. A completed handoff survives restart and revokes local recovery access issued before it. Changes to effective OAuth configuration require another handoff. PAH changes leave the OAuth configuration effective at startup intact.
+
+**Deviations from proposed ADR-004.** Retain the Phase 1 setup-session deviation. The dual-access stage pairs AAP sign-in with a separately issued, expiring recovery credential whose session has no Backstage identity or RBAC grants. Recovery shows limited status and directs the operator to the existing offline configuration recovery tooling. It stays explicit after handoff or during an outage. Use an explicit OAuth action on the enrolled sign-in surface after logout and keep manual local restarts. Deployments that have not opted in retain their current auth composition.
+
+The auth module verifies the running OAuth configuration independently of the settings boot verification. The enrolled frontend uses the OAuth popup so the short-lived proof and callback identity stay in the same browser session. Logout removes the proof from the server and lets Backstage clear the refresh cookie, including when upstream token revocation fails. The offline file recovery path requires a complete operator-provided AAP baseline. The Phase 2 last-good pointer tracks successful startup. RHDH loading, rollout fencing and production database recovery remain deployment qualification checks.
+
+### Phase 4 local verification
+
+| Check | Result |
+| --- | --- |
+| OAuth handoff | Backstage's OAuth routes completed an interactive login against a loopback AAP token and profile fixture. The handoff rejected a denied login, a non-superuser, denied settings permissions, mismatched token and proof, and proof from the previous OAuth configuration. A successful handoff survived backend restart. |
+| Logout | The provider cleared the refresh and handoff cookies even when AAP token revocation returned an error. The server rejected a retained handoff receipt after logout. The frontend showed an explicit AAP sign-in action on return. |
+| Recovery | Incorrect, expired and cross-origin credential claims were rejected. Concurrent claims produced one session. Recovery access could not authorize handoff and was revoked by OAuth handoff or explicit close. The bundled backend regression suite exercised last-good and operator-file rollback. |
+
+Passed 84 auth backend tests, 49 auth frontend tests, 153 AAP client tests and 106 bundled backend regression tests. Type checking and lint on changed source files passed. The RHDH CLI exported both auth plugins locally. Loading them in a running RHDH instance and qualifying the earlier setup and settings loader on an unmodified host remain open.
+
 ## Ownership and package boundaries
 
 Paths below are relative to `workspaces/`. The proposed `portal-admin-backend` is the only new plugin package. ADR-005 leaves backend ownership open. Confirm whether the early loader can ship as an export of that package in both hosts before committing to its distribution model.
 
 | Area | Owner | Responsibility and change from PR #222 |
 | --- | --- | --- |
-| Administration shell | `portal-core/plugins/portal-core` and `portal-core/packages/app/src/AppNfs.tsx` | Add lazy native pages, setup routing and permission-aware navigation to the existing host. Replace legacy Self Service routing. Reuse the RBAC extension and keep setup independent of Scaffolder. |
-| Shared settings service | Proposed `portal-core/plugins/portal-admin-backend`, registered by `portal-core/packages/backend/src/index.ts` | Own setup state, migrations, configuration revisions, authorization, REST/OpenAPI, CLI and restart coordination. Export the early reader separately from the runtime plugin. |
+| Administration shell | `portal-core/plugins/portal-core` | Add lazy native pages, setup routing and permission-aware navigation through the plugin and deployment configuration. Replace legacy Self Service routing. Reuse the RBAC extension and keep setup independent of Scaffolder. |
+| Shared settings service | Proposed `portal-core/plugins/portal-admin-backend` | Own setup state, migrations, configuration revisions, authorization, REST/OpenAPI, CLI and restart coordination. Export the early reader separately from the runtime plugin. The bundled app exercises the reference composition locally. |
 | SDK | Existing `portal-core/plugins/` SDK packages listed below | Extend the existing manifest and form shell with native discovery and authorized load/save bindings. Keep implementation imports in composition roots. |
 | Sign-in | `aap/plugins/aap-app-auth` and `aap/plugins/auth-backend-module-rhaap-provider` | Compose one sign-in extension, preserve configured OAuth behavior and enforce local access on the server. |
 | AAP | `aap/plugins/aap-node`, `aap-backend` and `catalog-backend-module-aap` | Own connection validation, organization discovery, identity and template configuration, and existing sync endpoints. |
@@ -228,9 +248,9 @@ On failure, retain the failed revision for correction and restore the last known
 | State | Access and transition |
 | --- | --- |
 | Unconfigured | An operator-provisioned credential establishes a setup-only session. Restrict access to setup status, validation and ending the session. Use a single active claim with expiry and transactional conflict detection. |
-| Configured | After apply, retain dual sign-in for testing. Offer explicit local password and AAP OAuth choices. Verify OAuth and administrative access against the active revision before disabling local access. |
+| Configured | After apply and restart, offer explicit AAP OAuth and restricted local recovery. Verify OAuth and administrative access against the running OAuth configuration before revoking the current recovery access. |
 | Ready | Use normal AAP sign-in for onboarded deployments. Revoke bootstrap sessions, reject local refresh and preserve normal logout. |
-| Recovery | An authenticated operator explicitly enables temporary local access through CLI or API. Audit use, bound its lifetime and revoke sessions on exit. For database outages use deployment recovery tooling to restore connectivity or backup before reopening access. |
+| Recovery | A deployment operator issues a separate temporary credential. Audit claims and closure, bound the session lifetime and revoke it on handoff or exit. Use offline deployment tooling when the portal or its database cannot start. |
 
 Keep public status minimal. Enforce transitions and refresh checks server-side. Test invalid credentials, expired sessions, two administrators racing setup, failed OAuth and successful retry, revoked access and AAP downtime. Verify the auth cache behavior described in ADR-004 against the current provider before claiming restart-free changes.
 

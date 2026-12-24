@@ -73,7 +73,10 @@ export interface AAPAuthenticatorContext {
 
 /** @public */
 export const aapAuthAuthenticator = (aapService: IAAPService) =>
-  createOAuthAuthenticator<AAPAuthenticatorContext, PassportProfile>({
+  createOAuthAuthenticator<
+    AAPAuthenticatorContext,
+    PassportProfile & { isAapSuperuser?: boolean }
+  >({
     scopes: {
       persist: true,
     },

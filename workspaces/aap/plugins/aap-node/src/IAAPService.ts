@@ -161,7 +161,9 @@ export interface IAAPService {
     token: string;
   }): Promise<void>;
 
-  fetchProfile(token: string): Promise<PassportProfile>;
+  fetchProfile(
+    token: string,
+  ): Promise<PassportProfile & { isAapSuperuser?: boolean }>;
 
   getOrganizations(
     userAndTeamDetails?: boolean,

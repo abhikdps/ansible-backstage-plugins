@@ -16,6 +16,12 @@ export interface Config {
     };
   };
   ansible?: {
+    portal?: {
+      authLifecycle?: {
+        /** @visibility frontend */
+        enabled?: boolean;
+      };
+    };
     rhaap?: {
       /**
        * AAP gateway URL used to end its browser session on sign-out.

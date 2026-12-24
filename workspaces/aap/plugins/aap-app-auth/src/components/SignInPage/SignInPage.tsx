@@ -1,9 +1,14 @@
-import { SignInPageProps } from '@backstage/core-plugin-api';
+import {
+  configApiRef,
+  useApi,
+  type SignInPageProps,
+} from '@backstage/core-plugin-api';
 import { SignInPage as CoreSignInPage } from '@backstage/core-components';
 import Alert from '@mui/material/Alert';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { rhAapAuthApiRef } from '../../api';
+import { LifecycleSignInPage } from './LifecycleSignInPage';
 
 const SIGN_IN_ERROR_MESSAGE =
   'We could not sign you in with Ansible Automation Platform. Please try again.';
@@ -50,6 +55,10 @@ function AapSignInError({
 }
 
 export function SignInPage(props: SignInPageProps): React.JSX.Element {
+  const config = useApi(configApiRef);
+  if (config.getOptionalBoolean('ansible.portal.authLifecycle.enabled')) {
+    return <LifecycleSignInPage {...props} />;
+  }
   return (
     <CoreSignInPage
       {...props}

@@ -66,3 +66,19 @@ For comprehensive configuration, troubleshooting, and advanced usage, see:
 - [External Authentication Documentation](../../docs/features/external-authentication.md) - Complete setup and configuration guide
 - [Users, Teams, and Organizations Sync](../../docs/features/users-teams-organizations.md) - User catalog synchronization
 - [Job Template Execution](../../docs/features/job-templates.md) - Executing AAP job templates with authenticated users
+
+## Portal authentication handoff
+
+Enable `ansible.portal.authLifecycle.enabled` with the native AAP sign-in
+extension and Portal Settings permissions. Complete handoff after signing in
+through AAP as a superuser who has Portal Settings read and update permissions.
+
+Set `ansible.portal.authLifecycle.recoveryCredentialFile` to an absolute path
+to offer temporary local recovery. The backend operator owns the file and
+limits its permissions to the owner. The JSON fields are `token` (32 random
+bytes encoded as unpadded base64url), `issuedAt`, and `expiresAt` (UTC ISO 8601
+timestamps at most one hour apart). Supply a new credential for each recovery
+session. Removing the file ends access immediately. A recovery session exposes
+redacted authentication status and instructions for offline settings recovery.
+The session never grants access to Backstage APIs. Run configuration rollback
+through the deployment's existing offline recovery tooling.

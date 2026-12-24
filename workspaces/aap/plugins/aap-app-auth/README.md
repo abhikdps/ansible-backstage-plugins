@@ -65,6 +65,16 @@ app:
 
 Use the actual ID of the host sign-in page if it differs from the built-in ID.
 
+### Portal authentication handoff
+
+Install the `@ansible/aap-app-auth` native dynamic artifact and the RHAAP auth
+backend module. Select `sign-in-page:app/rhaap` using the extension configuration
+above and enable `ansible.portal.authLifecycle.enabled` in the deployment
+configuration. Enable the existing AAP profile logout contribution if the host
+uses the Portal profile menu. This setup uses the installed extensions and does
+not require changes to the RHDH application source. The enrolled AAP sign-in
+uses the OAuth popup to finish the handoff in the same browser session.
+
 For AAP sign-in errors displayed by the sign-in page, the Portal shows a short
 retry message instead of exposing OAuth implementation details such as cookie or
 nonce names. Backstage does not display this message for `PopupRejectedError`,

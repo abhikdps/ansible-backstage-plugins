@@ -1,4 +1,14 @@
 export interface Config {
+  ansible?: {
+    portal?: {
+      authLifecycle?: {
+        /** @visibility frontend */
+        enabled?: boolean;
+        /** Absolute path to the operator-owned, expiring recovery credential file. */
+        recoveryCredentialFile?: string;
+      };
+    };
+  };
   auth?: {
     providers?: {
       /** @visibility frontend */
