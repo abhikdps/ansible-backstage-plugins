@@ -17,6 +17,10 @@ export interface Config {
   };
   ansible?: {
     portal?: {
+      onboarding?: {
+        /** @visibility frontend */
+        enabled?: boolean;
+      };
       authLifecycle?: {
         /** @visibility frontend */
         enabled?: boolean;

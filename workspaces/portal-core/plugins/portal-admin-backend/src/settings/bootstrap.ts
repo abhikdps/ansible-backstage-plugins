@@ -1,4 +1,3 @@
-import { stat } from 'node:fs/promises';
 import {
   coreServices,
   createBackendFeatureLoader,
@@ -7,6 +6,7 @@ import {
   createServiceRef,
   type LoggerService,
 } from '@backstage/backend-plugin-api';
+import express from 'express';
 import { DatabaseManager } from '@backstage/backend-defaults/database';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
 import { ConfigReader, type Config } from '@backstage/config';
@@ -16,7 +16,7 @@ import {
   type ConfigSourceData,
 } from '@backstage/config-loader';
 import {
-  checkLocalSettingsDatabase,
+  requireSettingsDatabaseFile,
   hasCompleteAapConfig,
   SETUP_PLUGIN_ID,
 } from '../setup/config';
@@ -37,6 +37,7 @@ type PortalBoot = {
   revision?: string;
   sources?: Record<string, ConfigOrigin>;
   operatorSources?: ConfigSourceData[];
+  projection?: ConfigSourceData;
 };
 
 export const portalBootRef = createServiceRef<PortalBoot>({
@@ -53,20 +54,7 @@ export async function withSettingsDatabase<T>(
   logger: LoggerService,
   operation: (db: SettingsDb) => Promise<T>,
 ): Promise<T> {
-  const path = checkLocalSettingsDatabase(config);
-  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') {
-      throw new Error(
-        'The local portal settings database is missing. Provision it for a fresh installation or restore it from backup.',
-      );
-    }
-    throw error;
-  });
-  if (!info.isFile()) {
-    throw new Error(
-      'The local portal settings database path must point to a file.',
-    );
-  }
+  await requireSettingsDatabaseFile(config);
   const shutdown: Array<() => Promise<void>> = [];
   const lifecycle = {
     addStartupHook() {},
@@ -100,7 +88,19 @@ export async function loadPortalBoot(
   const stream = source.readConfigData();
   const { value } = await stream.next();
   await stream.return();
-  const sourcesAtBoot = value?.configs ?? [];
+  return readPortalBoot(value?.configs ?? [], logger);
+}
+
+async function readPortalBoot(
+  allSources: ConfigSourceData[],
+  logger: LoggerService,
+): Promise<PortalBoot> {
+  const sourcesAtBoot = allSources.filter(
+    source =>
+      !new ConfigReader(source.data).has(
+        'ansible.portal.settings.projectedRevision',
+      ),
+  );
   const config = ConfigReader.fromConfigs(sourcesAtBoot);
   if (!portalSettingsEnabled(config)) {
     return { config };
@@ -149,6 +149,7 @@ export async function loadPortalBoot(
       revision,
       sources,
       operatorSources: sourcesAtBoot,
+      projection: owners.project(saved.document),
     };
   });
 }
@@ -170,60 +171,82 @@ export const portalRootConfigFactory = createServiceFactory({
   factory: ({ boot }) => boot.config,
 });
 
+export function createRunningSettingsPlugin(boot: PortalBoot) {
+  const { revision, sources, operatorSources } = boot;
+  if (!revision || !operatorSources) {
+    return undefined;
+  }
+  return createBackendPlugin({
+    pluginId: SETUP_PLUGIN_ID,
+    register(env) {
+      env.registerInit({
+        deps: {
+          database: coreServices.database,
+          lifecycle: coreServices.rootLifecycle,
+          logger: coreServices.logger,
+          router: coreServices.httpRouter,
+          httpAuth: coreServices.httpAuth,
+          permissions: coreServices.permissions,
+          registry: coreServices.permissionsRegistry,
+        },
+        async init({
+          database,
+          lifecycle,
+          logger,
+          router,
+          httpAuth,
+          permissions,
+          registry,
+        }) {
+          const db = await database.getClient();
+          let running = false;
+          const status = express.Router();
+          status.get('/setup/status', (_request, response) => {
+            response
+              .set('Cache-Control', 'no-store')
+              .json(
+                running
+                  ? { state: 'running', revision }
+                  : { state: 'pending-restart' },
+              );
+          });
+          router.addAuthPolicy({
+            path: '/setup/status',
+            allow: 'unauthenticated',
+          });
+          router.use(status as unknown as Parameters<typeof router.use>[0]);
+          if (boot.config.getOptionalBoolean('permission.enabled')) {
+            mountAdminSettings({
+              db,
+              router,
+              httpAuth,
+              permissions,
+              registry,
+              operatorSources,
+              logger,
+              environment:
+                boot.config.getOptionalString('auth.environment') ??
+                'development',
+            });
+          }
+          lifecycle.addStartupHook(async () => {
+            await verifyRevision(db, revision);
+            running = true;
+            logger.info('Portal settings revision verified at startup', {
+              revision,
+              sources,
+            });
+          });
+        },
+      });
+    },
+  });
+}
+
 export const verifyPortalSettings = createBackendFeatureLoader({
   deps: { boot: portalBootRef },
   *loader({ boot }) {
-    const { revision, sources, operatorSources } = boot;
-    if (!revision || !operatorSources) {
-      return;
-    }
-    yield createBackendPlugin({
-      pluginId: SETUP_PLUGIN_ID,
-      register(env) {
-        env.registerInit({
-          deps: {
-            database: coreServices.database,
-            lifecycle: coreServices.rootLifecycle,
-            logger: coreServices.logger,
-            router: coreServices.httpRouter,
-            httpAuth: coreServices.httpAuth,
-            permissions: coreServices.permissions,
-            registry: coreServices.permissionsRegistry,
-          },
-          async init({
-            database,
-            lifecycle,
-            logger,
-            router,
-            httpAuth,
-            permissions,
-            registry,
-          }) {
-            const db = await database.getClient();
-            if (boot.config.getOptionalBoolean('permission.enabled')) {
-              mountAdminSettings({
-                db,
-                router,
-                httpAuth,
-                permissions,
-                registry,
-                operatorSources,
-                logger,
-                environment:
-                  boot.config.getOptionalString('auth.environment') ??
-                  'development',
-              });
-            }
-            lifecycle.addStartupHook(async () => {
-              await verifyRevision(db, revision);
-              logger.info('Portal settings revision verified at startup', {
-                revision,
-                sources,
-              });
-            });
-          },
-        });
-      },
-    });
+    const feature = createRunningSettingsPlugin(boot);
+    if (feature) yield feature;
   },
 });

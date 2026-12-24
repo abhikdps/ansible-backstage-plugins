@@ -76,8 +76,8 @@ export interface Config {
       };
     };
   };
-  ansible: {
-    rhaap: {
+  ansible?: {
+    rhaap?: {
       baseUrl: string;
       token: string;
       checkSSL?: boolean;

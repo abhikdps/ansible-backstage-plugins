@@ -2,16 +2,16 @@ import {
   coreServices,
   createBackendFeatureLoader,
 } from '@backstage/backend-plugin-api';
-import { readLocalSetup } from './setup/config';
-import { createSetupPlugin } from './setup/plugin';
-import { portalSettingsEnabled } from './settings/bootstrap';
+import {
+  readLocalSetup,
+  portalSettingsEnabled,
+} from '@ansible/portal-admin-backend';
 
 export default createBackendFeatureLoader({
   deps: { config: coreServices.rootConfig },
   async *loader({ config }) {
     const setup = await readLocalSetup(config);
     if (setup) {
-      yield createSetupPlugin(setup);
       return;
     }
 

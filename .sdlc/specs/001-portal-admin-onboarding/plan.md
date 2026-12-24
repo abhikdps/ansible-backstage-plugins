@@ -1,6 +1,6 @@
 # Portal onboarding and extensible administration
 
-**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the initial experiments. Phases 1 through 4 have been verified locally. Phase 5 is pending review.
+**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the initial experiments. Phases 1 through 5 have local verification. Phase 6 is pending review.
 
 Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience through its plugins. Plugin owners contribute their settings through the SDK and retain their domain logic. Downstream RHDH has an immutable base application. Ship the feature through dynamic plugins and supported deployment configuration. A new contributor should require only its own package changes and deployment configuration.
 
@@ -21,7 +21,7 @@ flowchart TB
     Backend["Portal admin backend<br/>Setup state, permissions, validation, and apply"]
     Store[("Portal settings database<br/>Saved revisions and encrypted secrets")]
     Deploy["Deployment config and trusted<br/>installation metadata"]
-    Loader["Startup config loader<br/>Source precedence and revision selection"]
+    Loader["Startup configuration<br/>Bundled loader or deployment projection"]
     Root["Backstage rootConfig"]
 
     Setup -->|"Setup-only session"| Backend
@@ -51,7 +51,7 @@ Each row is a separately reviewable milestone. Start locally. Keep the feature o
 | 2 | Durable configuration | A real consumer reads a saved revision after process restart. Verify migrations, source precedence, encryption, stale-write rejection and rollback. |
 | 3 | SDK contributions | Integrate AAP and Content Management with the existing settings contract and shell. Cover standard and custom editors, earlier manifests, removal and re-enable. Keep additions experimental through the third-owner check. |
 | 4 | Authentication lifecycle | Exercise setup, dual sign-in, normal sign-in and recovery, including concurrent setup, logout, failed OAuth and session invalidation. |
-| 5 | First-run wizard | Complete all four steps, restart locally, confirm the active revision and verify an AAP administrator can sign in and administer the portal. |
+| 5 | First-run wizard | Verify stock RHDH startup with installed plugins first. Complete all four steps on a fresh instance, restart, confirm the active revision and finish the AAP administrator handoff. Verify the preconfigured upgrade path separately. |
 | 6 | Administration shell | Verify permission-aware navigation, direct routes, lazy loading and existing RBAC with and without Scaffolder. |
 | 7 | Owner settings and catalog sync | Verify real provider behavior after edits, including namespace compatibility, multi-org selection, shared integrations and sync across sessions. |
 | 8 | CLI and configuration as code | Exercise authorized API and CLI operations, atomic YAML import, redacted export, repeat runs, reset and offline recovery. |
@@ -175,14 +175,41 @@ The auth module verifies the running OAuth configuration independently of the se
 
 Passed 84 auth backend tests, 49 auth frontend tests, 153 AAP client tests and 106 bundled backend regression tests. Type checking and lint on changed source files passed. The RHDH CLI exported both auth plugins locally. Loading them in a running RHDH instance and qualifying the earlier setup and settings loader on an unmodified host remain open.
 
+## Phase 5 wizard design
+
+The startup experiment used the stock ARM64 community `quay.io/rhdh-community/rhdh:2.1.1` image at digest `sha256:d0b5495e476a231d9dc34cced6e7809bc986f7c25205c9335e291cb10f9e2096`. RHDH discovered the temporary dynamic `core.rootConfig` override with the opt-in enabled, then aborted because it had already instantiated that service. With the standard service and ordinary mounted `--config` inputs, the stock image initialized the dynamic probe and served its setup or configured endpoint with HTTP 200. The configured value was visible during feature selection and plugin initialization.
+
+Use the supported mounted configuration path for stock RHDH. A deployment operator materializes the selected revision with the backend plugin's offline config command into a private file. Load the generated config before operator overrides and restart with the configured plugin profile. The fresh profile installs the setup plugin and omits AAP-dependent features. The bundled reference keeps its earlier in-process database reader. The stock experiment verifies the startup mechanism. Production configuration delivery and rollout still require deployment qualification.
+
+The `portal-admin-backend` plugin serves the pre-login wizard under `/api/portal-admin/setup`. It owns the one-time claim, setup validation and Apply. The wizard can open directly before the host has a working sign-in provider. The `aap-app-auth` sign-in extension links to it based on minimal setup status, then takes over for the Phase 4 handoff. Its native app-root wrapper keeps the same setup entry available on RHDH when the host renders its application shell before sign-in. Enable the backend feature and frontend extension with RHDH deployment configuration. The bundled reference backend uses the same plugin entry points. The deployment owns restart, infrastructure values and credentials used to provision the setup feature. Use the plugin deployment profiles to control when AAP-dependent features initialize.
+
+| ADR-003 step | Proposed behavior |
+| --- | --- |
+| Connect to AAP | Collect the AAP URL, service token and OAuth client credentials. Check service-token connectivity and authorized organization discovery through the backend. Use the deployment's allowed AAP targets and TLS policy. Keep OAuth verification for interactive sign-in. |
+| Confirm the portal URL | Show the deployment-provided public URL and exact OAuth callback. Phase 5 confirms them and leaves corrections in deployment configuration. |
+| Select organizations | Offer the organizations the service token can access. Validate the selection and identity mode together. Persist the mapped AAP owner settings with the connection in the same revision. |
+| Apply and test | Save one encrypted revision and revoke the setup session in one transaction. Show the pending restart, then check that the selected revision is running. Finish with the existing AAP administrator handoff. Existing sign-in and explicit operator configuration take precedence on upgrades. |
+
+Keep full settings and sync APIs outside the setup session. Retain a retry path and operator recovery when OAuth fails. Registry and SCM configuration remain Day 2. Keep the feature opt-in. See the [Portal Admin deployment steps](../../../workspaces/portal-core/plugins/portal-admin-backend/README.md) for enrollment and projection.
+
+### Phase 5 verification
+
+| Check | Result on stock community RHDH 2.1.1 |
+| --- | --- |
+| Fresh setup | The installed Portal Admin plugin served the wizard without AAP credentials. Chrome completed the four steps over local HTTPS, including callback confirmation, multi-organization selection, and the pending-restart screen. A separate Chrome check followed the native entry from the stock portal to the pending wizard. API checks rejected unauthenticated discovery, out-of-policy targets, unlisted organizations and a consumed setup session. |
+| Restart and handoff | The plugin projected the selected revision to a file with mode `0600`. Stock RHDH loaded it at restart and reported the same revision running. The real Backstage OAuth callback used a loopback AAP fixture. The fixture administrator completed handoff with Portal Settings permissions and read redacted connection settings. |
+| Preconfigured upgrade | A separate stock instance with a complete operator-file AAP baseline served the app, returned 404 for setup status, and issued a Backstage identity through its configured AAP OAuth client. |
+
+Passed 8 Portal Admin plugin tests, 52 AAP auth frontend tests, and 99 bundled backend regression tests. Type checking, changed-source lint and formatting passed. Both dynamic artifacts exported. The stock run used isolated local configuration, SQLite, and a synthetic AAP server. Production storage, rolling restart and deployment automation remain in Phase 9.
+
 ## Ownership and package boundaries
 
-Paths below are relative to `workspaces/`. The proposed `portal-admin-backend` is the only new plugin package. ADR-005 leaves backend ownership open. Confirm whether the early loader can ship as an export of that package in both hosts before committing to its distribution model.
+Paths below are relative to `workspaces/`. The `portal-admin-backend` is the only new plugin package. It exports the bundled early reader and the deployment-side projection command for stock RHDH.
 
 | Area | Owner | Responsibility and change from PR #222 |
 | --- | --- | --- |
 | Administration shell | `portal-core/plugins/portal-core` | Add lazy native pages, setup routing and permission-aware navigation through the plugin and deployment configuration. Replace legacy Self Service routing. Reuse the RBAC extension and keep setup independent of Scaffolder. |
-| Shared settings service | Proposed `portal-core/plugins/portal-admin-backend` | Own setup state, migrations, configuration revisions, authorization, REST/OpenAPI, CLI and restart coordination. Export the early reader separately from the runtime plugin. The bundled app exercises the reference composition locally. |
+| Shared settings service | `portal-core/plugins/portal-admin-backend` | Own setup state, migrations, configuration revisions, authorization, REST/OpenAPI, CLI and restart coordination. Export the bundled early reader and the stock RHDH file projection separately from the runtime plugin. |
 | SDK | Existing `portal-core/plugins/` SDK packages listed below | Extend the existing manifest and form shell with native discovery and authorized load/save bindings. Keep implementation imports in composition roots. |
 | Sign-in | `aap/plugins/aap-app-auth` and `aap/plugins/auth-backend-module-rhaap-provider` | Compose one sign-in extension, preserve configured OAuth behavior and enforce local access on the server. |
 | AAP | `aap/plugins/aap-node`, `aap-backend` and `catalog-backend-module-aap` | Own connection validation, organization discovery, identity and template configuration, and existing sync endpoints. |

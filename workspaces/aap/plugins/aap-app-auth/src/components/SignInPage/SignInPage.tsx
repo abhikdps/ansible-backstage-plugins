@@ -1,11 +1,19 @@
 import {
   configApiRef,
+  discoveryApiRef,
   useApi,
   type SignInPageProps,
 } from '@backstage/core-plugin-api';
-import { SignInPage as CoreSignInPage } from '@backstage/core-components';
+import {
+  Content,
+  Header,
+  Page,
+  Progress,
+  SignInPage as CoreSignInPage,
+} from '@backstage/core-components';
 import Alert from '@mui/material/Alert';
-import { useEffect } from 'react';
+import Button from '@mui/material/Button';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { rhAapAuthApiRef } from '../../api';
 import { LifecycleSignInPage } from './LifecycleSignInPage';
@@ -55,6 +63,62 @@ function AapSignInError({
 }
 
 export function SignInPage(props: SignInPageProps): React.JSX.Element {
+  return (
+    <SetupEntry>
+      <ExistingSignInPage {...props} />
+    </SetupEntry>
+  );
+}
+
+export function SetupEntry({ children }: { children: ReactNode }) {
+  const config = useApi(configApiRef);
+  if (!config.getOptionalBoolean('ansible.portal.onboarding.enabled')) {
+    return <>{children}</>;
+  }
+  return <ActiveSetupEntry>{children}</ActiveSetupEntry>;
+}
+
+function ActiveSetupEntry({ children }: { children: ReactNode }) {
+  const discovery = useApi(discoveryApiRef);
+  const config = useApi(configApiRef);
+  const [setup, setSetup] = useState<string | null>();
+  useEffect(() => {
+    const abort = new AbortController();
+    async function check() {
+      try {
+        const url = `${await discovery.getBaseUrl('portal-admin')}/setup`;
+        const response = await fetch(`${url}/status`, {
+          signal: abort.signal,
+          headers: { Accept: 'application/json' },
+        });
+        const status = response.ok ? await response.json() : undefined;
+        if (!abort.signal.aborted) {
+          setSetup(
+            ['setup', 'pending-restart'].includes(status?.state) ? url : null,
+          );
+        }
+      } catch {
+        if (!abort.signal.aborted) setSetup(null);
+      }
+    }
+    void check();
+    return () => abort.abort();
+  }, [discovery]);
+  if (setup === undefined) return <Progress />;
+  if (!setup) return <>{children}</>;
+  return (
+    <Page themeId="home">
+      <Header title={config.getString('app.title')} />
+      <Content>
+        <Button variant="contained" href={setup}>
+          Open Portal setup
+        </Button>
+      </Content>
+    </Page>
+  );
+}
+
+function ExistingSignInPage(props: SignInPageProps) {
   const config = useApi(configApiRef);
   if (config.getOptionalBoolean('ansible.portal.authLifecycle.enabled')) {
     return <LifecycleSignInPage {...props} />;

@@ -44,7 +44,7 @@ export function settingsOwners(
     return { source: 'database', locked: false };
   }
 
-  function effective(document: SettingsDocument): Config {
+  function project(document: SettingsDocument): ConfigSourceData {
     const { baseUrl, token, clientId, clientSecret } = document.aap;
     const values: ConfigSourceData = {
       context: 'portal-settings',
@@ -80,14 +80,35 @@ export function settingsOwners(
         },
       };
     }
-    return ConfigReader.fromConfigs([values, ...sources]);
+    if (document.identity) {
+      const owner =
+        operator.has('catalog.providers.aap') ||
+        !operator.has('catalog.providers.rhaap')
+          ? 'aap'
+          : 'rhaap';
+      const catalog = values.data.catalog as
+        | { providers: Record<string, Record<string, object>> }
+        | undefined;
+      const providers = catalog?.providers ?? {};
+      providers[owner] = {
+        ...providers[owner],
+        [environment]: {
+          ...providers[owner]?.[environment],
+          ...document.identity,
+        },
+      };
+      values.data.catalog = { ...catalog, providers };
+    }
+    return values;
   }
 
   return {
     aapPaths: aapConnectionPaths(environment),
     repositoriesPath,
     pahEnabled,
-    effective,
+    project,
+    effective: (document: SettingsDocument): Config =>
+      ConfigReader.fromConfigs([project(document), ...sources]),
     field,
   };
 }

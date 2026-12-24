@@ -4,7 +4,12 @@ import {
 } from '@backstage/backend-plugin-api';
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
-import { SETUP_PATH, SETUP_PLUGIN_ID, type LocalSetup } from './config';
+import {
+  requireSettingsDatabaseFile,
+  SETUP_PATH,
+  SETUP_PLUGIN_ID,
+  type LocalSetup,
+} from './config';
 import { portalSettingsEnabled } from '../settings/bootstrap';
 import { settingsKey } from '../settings/crypto';
 import {
@@ -13,8 +18,14 @@ import {
   saveSetupRevision,
   SettingsConflict,
 } from '../settings/store';
-import { setupPage } from './page';
+import { setupPage, type SetupPageSettings } from './page';
 import { createSetupSessions } from './sessions';
+import {
+  discoverOrganizations,
+  organizationPolicy,
+  selectOrganizations,
+} from './discovery';
+import { wizardScript } from './wizardScript';
 
 const cookieName = 'portal-setup-session';
 
@@ -32,7 +43,7 @@ function reply(
   status: number,
   active: boolean,
   message?: string,
-  settings?: { enabled: boolean; pendingRestart?: boolean; revision?: string },
+  settings?: SetupPageSettings,
 ) {
   response.status(status);
   if (request.accepts(['html', 'json']) === 'json') {
@@ -90,16 +101,19 @@ export function createSetupPlugin(setup: LocalSetup) {
           logger: coreServices.logger,
         },
         async init({ config, database, httpRouter, logger }) {
-          const db = await database.getClient();
           const enabled = portalSettingsEnabled(config);
           const key = enabled ? settingsKey() : undefined;
+          if (enabled) await requireSettingsDatabaseFile(config);
+          const db = await database.getClient();
           if (enabled) {
             await migrateSettings(db);
           }
           const sessions = await createSetupSessions(db, setup.enrollment);
           const environment =
             config.getOptionalString('auth.environment') ?? 'development';
-          const settings = { enabled };
+          const wizard = enabled ? setup.wizard : undefined;
+          const settings = { enabled, wizard };
+          const policy = organizationPolicy(config, environment);
 
           const cookieOptions = {
             httpOnly: true,
@@ -112,8 +126,12 @@ export function createSetupPlugin(setup: LocalSetup) {
           router.use('/setup', (request, response, next) => {
             response.set({
               'Cache-Control': 'no-store',
-              'Referrer-Policy': 'no-referrer',
+              // Preserve Origin on same-origin form submissions without sending
+              // a referrer when the operator leaves the setup origin.
+              'Referrer-Policy': 'same-origin',
               'X-Frame-Options': 'DENY',
+              'Content-Security-Policy':
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             });
             if (
               request.method === 'POST' &&
@@ -135,6 +153,26 @@ export function createSetupPlugin(setup: LocalSetup) {
             express.urlencoded({ extended: false, limit: '16kb' }),
           );
           router.use('/setup', express.json({ limit: '16kb' }));
+
+          router.get('/setup/status', async (_request, response) => {
+            const selection = enabled ? await readSelection(db) : undefined;
+            response.json({
+              state:
+                selection?.mode === 'revision' ? 'pending-restart' : 'setup',
+            });
+          });
+          if (wizard) {
+            router.get('/setup/wizard.js', (_request, response) =>
+              response.type('js').send(wizardScript),
+            );
+            router.get('/setup/wizard.css', (_request, response) =>
+              response
+                .type('css')
+                .send(
+                  'body{margin:0;background:#f4f5f6;color:#151515;font:1rem/1.5 system-ui}main{max-width:44rem;margin:4vh auto;padding:clamp(1rem,5vw,3rem);background:#fff;border-radius:.5rem}label{display:block;margin:.65rem 0}input:not([type=checkbox],[type=radio]){display:block;width:100%;max-width:34rem;padding:.5rem;box-sizing:border-box}button{font:inherit;padding:.45rem .85rem;margin:.5rem .5rem .5rem 0}form+form{margin-top:1rem}code{overflow-wrap:anywhere}p:empty{display:none}',
+                ),
+            );
+          }
 
           router.get('/setup', async (request, response) => {
             const pendingRestart =
@@ -226,6 +264,35 @@ export function createSetupPlugin(setup: LocalSetup) {
               );
             },
           );
+          if (wizard) {
+            router.post(
+              '/setup/discover',
+              requireSession,
+              async (request, response) => {
+                const invalid = aapValidationError(request.body);
+                if (invalid) {
+                  reply(request, response, 400, true, invalid, settings);
+                  return;
+                }
+                try {
+                  const organizations = await discoverOrganizations(
+                    request.body,
+                    wizard.allowedAapUrls,
+                  );
+                  response.json({ organizations, policy });
+                } catch {
+                  reply(
+                    request,
+                    response,
+                    422,
+                    true,
+                    'Could not list AAP organizations. Check the approved AAP URL and service token.',
+                    settings,
+                  );
+                }
+              },
+            );
+          }
           if (key) {
             router.post(
               '/setup/apply',
@@ -254,6 +321,42 @@ export function createSetupPlugin(setup: LocalSetup) {
                   );
                   return;
                 }
+                const candidate = { baseUrl, token, clientId, clientSecret };
+                let identity: ReturnType<typeof selectOrganizations>;
+                if (wizard) {
+                  try {
+                    const organizations = await discoverOrganizations(
+                      candidate,
+                      wizard.allowedAapUrls,
+                    );
+                    identity = selectOrganizations(
+                      request.body.organizations,
+                      organizations,
+                      policy,
+                    );
+                  } catch {
+                    reply(
+                      request,
+                      response,
+                      422,
+                      true,
+                      'Could not verify the selected AAP organizations.',
+                      settings,
+                    );
+                    return;
+                  }
+                  if (!identity) {
+                    reply(
+                      request,
+                      response,
+                      400,
+                      true,
+                      'Select organizations allowed by the service token and deployment policy.',
+                      settings,
+                    );
+                    return;
+                  }
+                }
                 try {
                   const revision = await sessions.consume(
                     getSession(request),
@@ -261,8 +364,9 @@ export function createSetupPlugin(setup: LocalSetup) {
                       saveSetupRevision(
                         transaction,
                         environment,
-                        { baseUrl, token, clientId, clientSecret },
+                        candidate,
                         key,
+                        identity,
                       ),
                   );
                   if (!revision) {

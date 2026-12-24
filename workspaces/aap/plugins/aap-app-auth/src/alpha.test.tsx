@@ -54,6 +54,7 @@ describe('AAP app auth module', () => {
       'api:app/rhaap-auth',
       'sign-in-page:app/rhaap',
       'auth-provider-settings:app/rhaap',
+      'app-root-wrapper:app/portal-setup',
     ]);
   });
 

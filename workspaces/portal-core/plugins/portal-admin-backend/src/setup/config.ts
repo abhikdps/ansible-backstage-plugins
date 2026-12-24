@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { Config } from '@backstage/config';
 
@@ -9,6 +9,11 @@ export const SETUP_PATH = `/api/${SETUP_PLUGIN_ID}/setup`;
 export interface LocalSetup {
   origin: string;
   enrollment: { token: string; expiresAt: number };
+  wizard?: {
+    allowedAapUrls: string[];
+    appUrl: string;
+    callbackUrl: string;
+  };
 }
 
 function isLoopback(host: string) {
@@ -52,6 +57,23 @@ export function checkLocalSettingsDatabase(config: Config) {
   return join(directory, filename);
 }
 
+export async function requireSettingsDatabaseFile(config: Config) {
+  const path = checkLocalSettingsDatabase(config);
+  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') {
+      throw new Error(
+        'The local portal settings database is missing. Provision it for a fresh installation or restore it from backup.',
+      );
+    }
+    throw error;
+  });
+  if (!info.isFile()) {
+    throw new Error(
+      'The local portal settings database path must point to a file.',
+    );
+  }
+}
+
 export async function readLocalSetup(
   config: Config,
 ): Promise<LocalSetup | undefined> {
@@ -82,10 +104,11 @@ export async function readLocalSetup(
 
   const baseUrl = new URL(config.getString('backend.baseUrl'));
   const listener = config.getOptionalString('backend.listen.host');
+  const allowedAapUrls = settings.getOptionalStringArray('allowedAapUrls');
+  const local =
+    !!listener && isLoopback(listener) && isLoopback(baseUrl.hostname);
   if (
-    !listener ||
-    !isLoopback(listener) ||
-    !isLoopback(baseUrl.hostname) ||
+    (!local && !(allowedAapUrls?.length && baseUrl.protocol === 'https:')) ||
     !['http:', 'https:'].includes(baseUrl.protocol) ||
     baseUrl.pathname !== '/' ||
     baseUrl.username ||
@@ -94,7 +117,7 @@ export async function readLocalSetup(
     baseUrl.hash
   ) {
     throw new Error(
-      'Local onboarding requires a loopback backend listener and base URL.',
+      'Use a loopback listener or HTTPS with deployment-approved AAP URLs.',
     );
   }
 
@@ -104,14 +127,17 @@ export async function readLocalSetup(
   if (!isAbsolute(path)) {
     throw new Error('The enrollment credential file path must be absolute.');
   }
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
-    const stat = await file.stat();
+    const credentialStat = await file.stat();
     if (
-      !stat.isFile() ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.uid !== process.getuid?.() ||
-      stat.size > 4096
+      !credentialStat.isFile() ||
+      (credentialStat.mode & 0o077) !== 0 ||
+      credentialStat.uid !== process.getuid?.() ||
+      credentialStat.size > 4096
     ) {
       throw new Error(
         'Use a private enrollment file owned by the backend operator.',
@@ -135,9 +161,34 @@ export async function readLocalSetup(
         'Use a 32-byte base64url enrollment token and an expiry within one hour.',
       );
     }
+    const environment =
+      config.getOptionalString('auth.environment') ?? 'development';
+    const appUrl = new URL(
+      config.getOptionalString('app.baseUrl') ?? baseUrl.origin,
+    );
+    if (
+      !['https:', 'http:'].includes(appUrl.protocol) ||
+      appUrl.username ||
+      appUrl.password ||
+      (!local && appUrl.protocol !== 'https:')
+    ) {
+      throw new Error(
+        'Use a trusted Portal application URL during onboarding.',
+      );
+    }
     return {
       origin: baseUrl.origin,
       enrollment: { token, expiresAt: expires },
+      ...(allowedAapUrls?.length && {
+        wizard: {
+          allowedAapUrls,
+          appUrl: appUrl.href,
+          callbackUrl:
+            config.getOptionalString(
+              `auth.providers.rhaap.${environment}.callbackUrl`,
+            ) ?? new URL('/api/auth/rhaap/handler/frame', baseUrl).href,
+        },
+      }),
     };
   } finally {
     await file.close();

@@ -29,6 +29,7 @@ describe('SignInPage', () => {
     onSignInSuccess = jest.fn(),
     routeEntries?: string[],
     lifecycle = false,
+    onboarding = false,
   ) => {
     await renderInTestApp(
       <TestApiProvider
@@ -37,12 +38,20 @@ describe('SignInPage', () => {
             configApiRef,
             new ConfigReader({
               app: { title: 'Test Portal' },
-              ansible: { portal: { authLifecycle: { enabled: lifecycle } } },
+              ansible: {
+                portal: {
+                  authLifecycle: { enabled: lifecycle },
+                  onboarding: { enabled: onboarding },
+                },
+              },
             }),
           ],
           [
             discoveryApiRef,
-            { getBaseUrl: async () => 'https://portal.test/api/auth' },
+            {
+              getBaseUrl: async (pluginId: string) =>
+                `https://portal.test/api/${pluginId}`,
+            },
           ],
           [rhAapAuthApiRef, authApi],
         ]}
@@ -57,6 +66,48 @@ describe('SignInPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it.each(['setup', 'pending-restart'])(
+    'links to the setup plugin in the %s state',
+    async state => {
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValue({ ok: true, json: async () => ({ state }) });
+      try {
+        const authApi = createAuthApi();
+        await render(authApi, jest.fn(), undefined, true, true);
+        expect(
+          await screen.findByRole('link', { name: 'Open Portal setup' }),
+        ).toHaveAttribute('href', 'https://portal.test/api/portal-admin/setup');
+        expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    },
+  );
+
+  it('keeps the existing sign-in when setup is absent on a configured host', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404 });
+    try {
+      const authApi = createAuthApi();
+      authApi.getBackstageIdentity.mockResolvedValue(identity);
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        undefined,
+        false,
+        true,
+      );
+      await waitFor(() => expect(onSignInSuccess).toHaveBeenCalledTimes(1));
+      expect(
+        screen.queryByRole('link', { name: 'Open Portal setup' }),
+      ).not.toBeInTheDocument();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('uses an existing session without starting another OAuth request', async () => {

@@ -16,11 +16,9 @@
     "clean": "backstage-cli package clean",
     "build-image": "docker build ../.. -f Dockerfile --tag backstage"
   },
-  "configSchema": "config.d.ts",
   "dependencies": {
     "@ansible/aap-backend": "workspace:^",
     "@ansible/aap-common": "workspace:^",
-    "@ansible/automation-content-common": "workspace:^",
     "@ansible/backstage-plugin-auth-backend-module-rhaap-provider": "workspace:^",
     "@ansible/backstage-plugin-catalog-backend-module-aap": "workspace:^",
     "@ansible/backstage-plugin-catalog-backend-module-content": "workspace:^",
@@ -30,7 +28,7 @@
     "@ansible/plugin-compliance-backend": "workspace:^",
     "@ansible/plugin-scaffolder-backend-module-aap": "workspace:^",
     "@ansible/plugin-scaffolder-backend-module-content-development": "workspace:^",
-    "@ansible/portal-extension-common": "workspace:^",
+    "@ansible/portal-admin-backend": "workspace:^",
     "@ansible/portal-health-backend": "workspace:^",
     "@ansible/portal-operations-backend": "workspace:^",
     "@ansible/portal-plugin-node": "workspace:^",

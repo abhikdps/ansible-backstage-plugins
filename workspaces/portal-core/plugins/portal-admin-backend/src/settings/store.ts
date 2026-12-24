@@ -9,6 +9,7 @@ export type AapSettings = AapConnectionValues;
 export type SettingsDocument = {
   version: 2;
   aap: AapSettings;
+  identity?: { orgs: string[]; multiOrgEnabled: boolean };
   pah?: PahScheduleEdit[];
 };
 
@@ -107,12 +108,19 @@ export async function saveSetupRevision(
   environment: string,
   settings: AapSettings,
   key: Buffer,
+  identity?: SettingsDocument['identity'],
 ) {
   const id = randomUUID();
   await transaction(revisions).insert({
     id,
     environment,
-    encrypted_config: encryptSettings(key, id, JSON.stringify(settings)),
+    encrypted_config: encryptSettings(
+      key,
+      id,
+      JSON.stringify(
+        identity ? { version: 2, aap: settings, identity } : settings,
+      ),
+    ),
     created_at: Date.now(),
   });
   const updated = await transaction(selection)

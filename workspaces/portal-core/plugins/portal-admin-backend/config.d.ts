@@ -2,6 +2,8 @@ export interface Config {
   ansible?: {
     portal?: {
       settings?: {
+        /** Revision identity written by the offline projection command. */
+        projectedRevision?: string;
         /** Load locally saved settings from the portal-admin database.
          * @visibility frontend
          */
@@ -14,12 +16,16 @@ export interface Config {
         };
       };
       onboarding?: {
-        /** Enable the local portal setup flow. */
+        /** Enable the local portal setup flow.
+         * @visibility frontend
+         */
         enabled?: boolean;
         /** Operator confirmation that this is a fresh local installation. */
         freshInstall?: boolean;
         /** Absolute path to the private enrollment credential file. */
         credentialFile?: string;
+        /** Deployment-owned exact AAP base URLs allowed for live setup validation. */
+        allowedAapUrls?: string[];
       };
     };
   };

@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,10 +11,16 @@ import {
   StaticConfigSource,
 } from '@backstage/config-loader';
 import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
+import { createServiceFactory } from '@backstage/backend-plugin-api';
 import request from 'supertest';
-import portalFeatures from '../portalFeatures';
+import portalAdmin from '../index';
 import { readLocalSetup, SETUP_PATH } from './config';
-import { loadPortalBoot, withSettingsDatabase } from '../settings/bootstrap';
+import {
+  loadPortalBoot,
+  portalBootRef,
+  verifyPortalSettings,
+  withSettingsDatabase,
+} from '../settings/bootstrap';
 import { encryptSettings } from '../settings/crypto';
 import {
   readSelection,
@@ -60,6 +67,10 @@ async function fixture(enableStorage = false) {
       mode: 0o600,
     });
   await writeToken(new Date(Date.now() + 60_000));
+  if (enableStorage)
+    await writeFile(join(directory, 'portal-admin.sqlite'), '', {
+      mode: 0o600,
+    });
   return { config, directory, token, writeToken };
 }
 
@@ -84,6 +95,162 @@ it('keeps complete existing configuration on the normal composition', async () =
   });
   await expect(readLocalSetup(config)).resolves.toBeUndefined();
   await expect(readLocalSetup(new ConfigReader({}))).resolves.toBeUndefined();
+  const backend = await startTestBackend({
+    features: [
+      portalAdmin,
+      mockServices.rootConfig.factory({ data: config.get() }),
+    ],
+  });
+  try {
+    await request(backend.server).get(`${SETUP_PATH}/status`).expect(404);
+  } finally {
+    await backend.stop();
+  }
+});
+
+it('validates the live AAP connection, saves only authorized organizations and resumes after restart', async () => {
+  const { config, directory, token } = await fixture(true);
+  const logger = mockServices.logger.mock();
+  const originalKey = process.env.BACKEND_SECRET;
+  process.env.BACKEND_SECRET = randomBytes(32).toString('base64');
+  let queries = 0;
+  const aap = createServer((req, res) => {
+    queries += 1;
+    expect(req.url).toBe('/api/gateway/v1/organizations/?page_size=100');
+    res.setHeader('Content-Type', 'application/json');
+    if (req.headers.authorization !== 'Bearer fixture-token') {
+      res.statusCode = 403;
+      res.end('{}');
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        results: [
+          { id: 1, name: 'Engineering' },
+          { id: 2, name: 'Platform' },
+        ],
+        next: null,
+      }),
+    );
+  });
+  await new Promise<void>((resolve, reject) => {
+    aap.once('error', reject);
+    aap.listen(0, '127.0.0.1', resolve);
+  });
+  let fresh: Awaited<ReturnType<typeof startTestBackend>> | undefined;
+  let restarted: Awaited<ReturnType<typeof startTestBackend>> | undefined;
+  try {
+    const address = aap.address();
+    if (!address || typeof address === 'string')
+      throw new Error('AAP fixture is unavailable.');
+    const connection = {
+      ...candidate,
+      baseUrl: `http://127.0.0.1:${address.port}`,
+    };
+    const data = {
+      ...config,
+      ansible: {
+        portal: {
+          ...config.ansible.portal,
+          onboarding: {
+            ...config.ansible.portal.onboarding,
+            allowedAapUrls: [connection.baseUrl],
+          },
+        },
+      },
+    };
+    fresh = await startTestBackend({
+      features: [portalAdmin, mockServices.rootConfig.factory({ data })],
+    });
+    const api = request(fresh.server);
+    await api.get(`${SETUP_PATH}/status`).expect(200, { state: 'setup' });
+    await api
+      .post(`${SETUP_PATH}/discover`)
+      .set(headers)
+      .send(connection)
+      .expect(401);
+    const claim = await api
+      .post(`${SETUP_PATH}/claim`)
+      .set(headers)
+      .send({ token })
+      .expect(200);
+    const cookie = claim.headers['set-cookie'][0].split(';')[0];
+    await api
+      .get(SETUP_PATH)
+      .set('Cookie', cookie)
+      .expect(200)
+      .expect(/Connect to AAP/)
+      .expect(/Confirm the portal URL/)
+      .expect(/Select AAP organizations/)
+      .expect(/Apply and test/);
+    const discover = (value: typeof candidate) =>
+      api
+        .post(`${SETUP_PATH}/discover`)
+        .set(headers)
+        .set('Cookie', cookie)
+        .send(value);
+    await discover(candidate).expect(422);
+    expect(queries).toBe(0);
+    await discover({ ...connection, token: 'invalid' }).expect(422);
+    const discovered = await discover(connection).expect(200);
+    expect(discovered.body.organizations).toEqual([
+      { id: 1, name: 'Engineering' },
+      { id: 2, name: 'Platform' },
+    ]);
+    const apply = (organizations: number[]) =>
+      api
+        .post(`${SETUP_PATH}/apply`)
+        .set(headers)
+        .set('Cookie', cookie)
+        .send({ ...connection, organizations, expectedRevision: null });
+    await apply([1, 99]).expect(400);
+    const saved = await apply([1, 2]).expect(201);
+    const revision = saved.body.revision;
+    await apply([1]).expect(401);
+    await api
+      .get(`${SETUP_PATH}/status`)
+      .expect(200, { state: 'pending-restart' });
+    await fresh.stop();
+    fresh = undefined;
+
+    const boot = await loadPortalBoot(
+      StaticConfigSource.create({ context: 'operator.yaml', data }),
+      logger,
+    );
+    expect(boot.config.getString('auth.providers.rhaap.development.host')).toBe(
+      connection.baseUrl,
+    );
+    expect(
+      boot.config.getStringArray('catalog.providers.aap.development.orgs'),
+    ).toEqual(['engineering', 'platform']);
+    expect(
+      boot.config.getBoolean(
+        'catalog.providers.aap.development.multiOrgEnabled',
+      ),
+    ).toBe(true);
+    expect(boot.projection?.data).not.toHaveProperty('backend');
+    restarted = await startTestBackend({
+      features: [
+        createServiceFactory({
+          service: portalBootRef,
+          deps: {},
+          factory: () => boot,
+        }),
+        verifyPortalSettings,
+        mockServices.rootConfig.factory({ data: boot.config.get() }),
+      ],
+    });
+    await request(restarted.server)
+      .get(`${SETUP_PATH}/status`)
+      .expect(200, { state: 'running', revision });
+  } finally {
+    await restarted?.stop();
+    await fresh?.stop();
+    await new Promise<void>(resolve => aap.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+    if (originalKey === undefined) delete process.env.BACKEND_SECRET;
+    else process.env.BACKEND_SECRET = originalKey;
+  }
 });
 
 it('closes setup when existing AAP configuration is partial or intent is missing', async () => {
@@ -140,7 +307,7 @@ it('boots the restricted feature set, claims once, validates and revokes across 
   const start = async () => {
     const backend = await startTestBackend({
       features: [
-        portalFeatures,
+        portalAdmin,
         mockServices.rootConfig.factory({ data: config }),
       ],
     });
@@ -154,7 +321,8 @@ it('boots the restricted feature set, claims once, validates and revokes across 
       .set('Accept', 'text/html')
       .expect(200)
       .expect(/Claim setup/)
-      .expect('Cache-Control', 'no-store');
+      .expect('Cache-Control', 'no-store')
+      .expect('Referrer-Policy', 'same-origin');
     await api
       .post(`${SETUP_PATH}/validate`)
       .set(headers)
@@ -257,7 +425,7 @@ it('rejects an expired enrollment even with a correctly provisioned token', asyn
     await writeToken(new Date(Date.now() - 60_000));
     const backend = await startTestBackend({
       features: [
-        portalFeatures,
+        portalAdmin,
         mockServices.rootConfig.factory({ data: config }),
       ],
     });
@@ -312,7 +480,7 @@ it('applies one encrypted revision, reloads it with operator precedence, and rol
   try {
     const backend = await startTestBackend({
       features: [
-        portalFeatures,
+        portalAdmin,
         mockServices.rootConfig.factory({ data: config }),
       ],
     });

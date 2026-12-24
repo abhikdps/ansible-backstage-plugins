@@ -13,11 +13,12 @@ import {
   portalBootFactory,
   portalRootConfigFactory,
   verifyPortalSettings,
-} from './settings/bootstrap';
+} from '@ansible/portal-admin-backend';
 
 const backend = createBackend();
 backend.add(portalBootFactory);
 backend.add(portalRootConfigFactory);
 backend.add(portalFeatures);
+backend.add(import('@ansible/portal-admin-backend'));
 backend.add(verifyPortalSettings);
 backend.start();
