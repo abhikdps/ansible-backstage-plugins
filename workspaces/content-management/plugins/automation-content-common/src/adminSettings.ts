@@ -5,7 +5,7 @@ export const pahSettingsEnabledKey = 'ansible.portal.settings.pah.enabled';
 export const pahRepositorySettings: SettingsContribution = {
   id: 'automation-content.pah-repository',
   title: 'Private Automation Hub repositories',
-  category: 'Content Management',
+  category: 'Sync Settings',
   getOperationId: 'automation-content.pah-repository.read',
   saveOperationId: 'automation-content.pah-repository.save',
   schema: {

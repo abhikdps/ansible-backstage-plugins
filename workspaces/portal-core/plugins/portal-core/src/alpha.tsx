@@ -6,6 +6,7 @@ import {
   AppRootElementBlueprint,
 } from '@backstage/frontend-plugin-api';
 import { configApiRef } from '@backstage/core-plugin-api';
+import { DashboardIcon } from '@backstage/core-components';
 import { permissionApiRef } from '@backstage/plugin-permission-react';
 import {
   PageAccessBlueprint,
@@ -19,10 +20,13 @@ import {
   portalEntitlementsApiFactory,
 } from '@ansible/portal-extension-api';
 
+const adminSettingsRouteRef = createRouteRef();
+
 /** NFS host: contribution ownership belongs to `portal`, not a contributor. */
 export default createFrontendPlugin({
   pluginId: 'portal',
   routes: {
+    adminSettings: adminSettingsRouteRef,
     // Intentionally unmounted. This binding prevents Scaffolder from falling
     // back to Catalog Import when a host moves its stock registration button.
     disabledScaffolderRegistration: createRouteRef(),
@@ -48,8 +52,10 @@ export default createFrontendPlugin({
       name: 'admin-settings',
       params: {
         path: '/admin/settings',
+        routeRef: adminSettingsRouteRef,
         noHeader: true,
         title: 'Portal configuration',
+        icon: <DashboardIcon fontSize="inherit" />,
         loader: async () => {
           const { AdminSettingsPage } = await import(
             '@ansible/portal-extension-host/alpha'

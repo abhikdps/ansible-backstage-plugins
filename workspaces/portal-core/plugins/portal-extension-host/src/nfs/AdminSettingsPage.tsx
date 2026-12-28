@@ -12,7 +12,12 @@ import {
   fetchApiRef,
   useApi,
 } from '@backstage/core-plugin-api';
-import { usePermission } from '@backstage/plugin-permission-react';
+import Box from '@material-ui/core/Box';
+import MuiLink from '@material-ui/core/Link';
+import List from '@material-ui/core/List';
+import ListItem from '@material-ui/core/ListItem';
+import ListSubheader from '@material-ui/core/ListSubheader';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
   Content,
   Header,
@@ -22,7 +27,6 @@ import {
 } from '@backstage/core-components';
 import {
   portalContributionsApiRef,
-  portalSettingsReadPermission,
   type AdminSettingsDescriptor,
   type AdminSettingsEditorProps,
   type AdminSettingsSaved,
@@ -30,6 +34,18 @@ import {
 } from '@ansible/portal-extension-api/alpha';
 import { SettingsShell, type SettingsShellProps } from '../SettingsShell';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { usePageAccess } from './usePageAccess';
+
+const settingsPageId = 'page:portal/admin-settings';
+const categoryOrder = new Map(
+  [
+    'Connections',
+    'Sync Settings',
+    'EE Builder',
+    'SCM Integration',
+    'Advanced',
+  ].map((category, index) => [category, index]),
+);
 
 function SchemaEditor({
   descriptor,
@@ -177,25 +193,115 @@ function SettingsSection({
               </li>
             ))}
           </ul>
-          <Suspense fallback={<Progress />}>
-            {Editor ? (
-              <Editor state={state} save={save} />
-            ) : (
-              <SchemaEditor descriptor={descriptor} state={state} save={save} />
-            )}
-          </Suspense>
+          <fieldset
+            disabled={!state.canEdit}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+          >
+            <Suspense fallback={<Progress />}>
+              {Editor ? (
+                <Editor state={state} save={save} />
+              ) : (
+                <SchemaEditor
+                  descriptor={descriptor}
+                  state={state}
+                  save={save}
+                />
+              )}
+            </Suspense>
+          </fieldset>
         </>
       )}
     </section>
   );
 }
 
+function SettingsSections({
+  sections,
+}: {
+  sections: AdminSettingsDescriptor[];
+}) {
+  const [searchParams] = useSearchParams();
+  const requestedSection = searchParams.get('section');
+  const categories = new Map<string, AdminSettingsDescriptor[]>();
+  for (const section of sections) {
+    const category = section.settings.category;
+    const group = categories.get(category) ?? [];
+    group.push(section);
+    categories.set(category, group);
+  }
+  const ordered = [...categories].sort(
+    ([a], [b]) =>
+      (categoryOrder.get(a) ?? categoryOrder.size) -
+        (categoryOrder.get(b) ?? categoryOrder.size) || a.localeCompare(b),
+  );
+  const selected =
+    requestedSection === null
+      ? ordered[0]?.[1][0]
+      : sections.find(section => section.settings.id === requestedSection);
+
+  return (
+    <Box display="flex" flexWrap="wrap" style={{ gap: 24 }}>
+      {sections.length > 0 && (
+        <Box component="nav" aria-label="Configuration sections">
+          {ordered.map(([category, group]) => (
+            <List
+              key={category}
+              dense
+              subheader={
+                <ListSubheader disableSticky>{category}</ListSubheader>
+              }
+            >
+              {group.map(({ settings }) => {
+                const isSelected = selected?.settings.id === settings.id;
+                const params = new URLSearchParams(searchParams);
+                params.set('section', settings.id);
+                return (
+                  <ListItem key={settings.id} selected={isSelected}>
+                    <MuiLink
+                      component={RouterLink}
+                      to={{ search: params.toString() }}
+                      aria-current={isSelected ? 'page' : undefined}
+                    >
+                      {settings.title}
+                    </MuiLink>
+                  </ListItem>
+                );
+              })}
+            </List>
+          ))}
+        </Box>
+      )}
+      <Box flex="1" minWidth={0}>
+        {selected ? (
+          <ErrorBoundary
+            key={selected.settings.id}
+            contributionId={selected.settings.id}
+          >
+            <SettingsSection descriptor={selected} />
+          </ErrorBoundary>
+        ) : (
+          <WarningPanel
+            title={
+              requestedSection === null
+                ? 'No configuration sections are enabled'
+                : 'This configuration section is unavailable'
+            }
+          />
+        )}
+      </Box>
+    </Box>
+  );
+}
+
 export function AdminSettingsPage() {
   const config = useApi(configApiRef);
-  const { adminSettings = [] } = useApi(portalContributionsApiRef);
-  const { allowed, loading } = usePermission({
-    permission: portalSettingsReadPermission,
-  });
+  const { adminSettings = [], pageAccess = [] } = useApi(
+    portalContributionsApiRef,
+  );
+  const access = usePageAccess([settingsPageId], { recheckOnFocus: false });
+  const hasRule = pageAccess.some(rule => rule.page === settingsPageId);
+  const allowed = hasRule && access.allowed.has(settingsPageId);
+  const loading = hasRule && access.loading;
   const sections = adminSettings.filter(
     section =>
       !section.enabledByConfig ||
@@ -210,16 +316,9 @@ export function AdminSettingsPage() {
         {(!enabled || (!loading && !allowed)) && (
           <WarningPanel title="Portal configuration unavailable" />
         )}
-        {enabled &&
-          allowed &&
-          sections.map(section => (
-            <ErrorBoundary
-              key={section.settings.id}
-              contributionId={section.settings.id}
-            >
-              <SettingsSection descriptor={section} />
-            </ErrorBoundary>
-          ))}
+        {enabled && !loading && allowed && (
+          <SettingsSections sections={sections} />
+        )}
       </Content>
     </Page>
   );

@@ -1,4 +1,10 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { mockApis, renderTestApp } from '@backstage/frontend-test-utils';
 import {
   createFrontendPlugin,
@@ -218,6 +224,85 @@ it.each([
 });
 
 // Exercise the real collector, page metadata and sidebar together; no feature imports.
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+])(
+  'shows Administration for its accessible pages (settings=%s, RBAC=%s)',
+  async (settings, rbac) => {
+    const { default: appNav } = await import('./appNav');
+    const { PageAccessBlueprint } = await import(
+      '@ansible/portal-extension-api/alpha'
+    );
+    const checkRbac = jest.fn(async () => rbac);
+    const rbacPlugin = createFrontendPlugin({
+      pluginId: 'rbac',
+      extensions: [
+        PageBlueprint.make({
+          params: {
+            path: '/rbac',
+            title: 'RBAC',
+            routeRef: createRouteRef(),
+            icon: <span />,
+            loader: async () => <div>RBAC page</div>,
+          },
+        }),
+        PageAccessBlueprint.make({
+          params: {
+            page: 'page:rbac',
+            authorization: { type: 'custom', check: checkRbac },
+          },
+        }),
+      ],
+    });
+    await renderTestApp({
+      features: [portalPlugin, appNav, rbacPlugin],
+      apis: [
+        mockApis.permission({
+          authorize: settings ? AuthorizeResult.ALLOW : AuthorizeResult.DENY,
+        }),
+      ],
+      config: {
+        app: { extensions: [{ 'nav-content:app/portal': true }] },
+        ansible: { portal: { settings: { enabled: true } } },
+        portal: {
+          navigation: {
+            items: [
+              {
+                id: 'administration',
+                title: 'Administration',
+                placement: 'bottom',
+                children: [
+                  { id: 'configuration', page: 'page:portal/admin-settings' },
+                  { id: 'rbac', page: 'page:rbac' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      initialRouteEntries: ['/'],
+    });
+    await waitFor(() => expect(checkRbac).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(
+        Boolean(screen.queryByRole('button', { name: 'Administration' })),
+      ).toBe(settings || rbac),
+    );
+    const group = screen.queryByRole('button', { name: 'Administration' });
+    if (group) fireEvent.click(group);
+    const sidebar = within(
+      screen.getByRole('navigation', { name: 'sidebar nav' }),
+    );
+    expect(
+      Boolean(sidebar.queryByRole('link', { name: 'Portal configuration' })),
+    ).toBe(settings);
+    expect(Boolean(sidebar.queryByRole('link', { name: 'RBAC' }))).toBe(rbac);
+  },
+);
+
 it.each([true, false])(
   'resolves owner-declared page eligibility (allowed=%s)',
   async allowed => {

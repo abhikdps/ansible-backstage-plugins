@@ -4,7 +4,10 @@ import { portalContributionsApiRef } from '@ansible/portal-extension-api/alpha';
 import { checkPageAccess, resolvePageAccess } from './pageAccess';
 
 /** Unrestricted pages stay discoverable; declared checks fail closed while unresolved. */
-export function usePageAccess(pageIds: readonly string[]) {
+export function usePageAccess(
+  pageIds: readonly string[],
+  { recheckOnFocus = true }: { recheckOnFocus?: boolean } = {},
+) {
   const apis = useApiHolder();
   const provider = apis.get(portalContributionsApiRef);
   const key = JSON.stringify(
@@ -108,12 +111,12 @@ export function usePageAccess(pageIds: readonly string[]) {
       }
     }
     void refresh();
-    window.addEventListener('focus', refresh);
+    if (recheckOnFocus) window.addEventListener('focus', refresh);
     return () => {
       cancelled = true;
       window.removeEventListener('focus', refresh);
     };
-  }, [apis, provider, key, policies, unrestricted]);
+  }, [apis, provider, key, policies, unrestricted, recheckOnFocus]);
   if (state?.apis === apis && state.provider === provider && state.key === key)
     return state;
   return {
