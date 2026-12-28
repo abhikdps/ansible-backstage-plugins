@@ -55,4 +55,8 @@ export {
   portalSettingsReadPermission,
   portalSettingsUpdatePermission,
 } from './adminSettings';
-export type { AdminSettingsState, AdminSettingsSaved } from './adminSettings';
+export type {
+  AdminSettingsApply,
+  AdminSettingsState,
+  AdminSettingsSaved,
+} from './adminSettings';

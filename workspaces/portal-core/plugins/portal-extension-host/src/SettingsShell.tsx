@@ -4,30 +4,10 @@ import type { JSONSchema7 } from 'json-schema';
 import Form from '@rjsf/core';
 import type { IChangeEvent } from '@rjsf/core';
 import validator from '@rjsf/validator-ajv8';
-import {
-  Button,
-  CircularProgress,
-  Typography,
-  makeStyles,
-} from '@material-ui/core';
+import { Alert, Button, Flex, Skeleton } from '@backstage/ui';
 import { useApi, alertApiRef } from '@backstage/core-plugin-api';
-
-// ── Styles ────────────────────────────────────────────────────────────────────
-
-const useStyles = makeStyles(theme => ({
-  root: {
-    padding: theme.spacing(2, 0),
-  },
-  actions: {
-    display: 'flex',
-    gap: theme.spacing(1),
-    marginTop: theme.spacing(2),
-    alignItems: 'center',
-  },
-  progress: {
-    marginLeft: theme.spacing(1),
-  },
-}));
+import { SettingsFieldTemplate, settingsWidgets } from './SettingsWidgets';
+import styles from './SettingsShell.module.css';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -38,7 +18,7 @@ export type SettingsLoader<T extends Record<string, unknown>> =
 /** Callback invoked on save with the validated form data. */
 export type SettingsSaver<T extends Record<string, unknown>> = (
   data: T,
-) => Promise<void>;
+) => Promise<void | false>;
 
 export interface SettingsShellProps<T extends Record<string, unknown>> {
   /**
@@ -69,8 +49,8 @@ export interface SettingsShellProps<T extends Record<string, unknown>> {
 
   /**
    * Called with validated form data when the user clicks Save.
-   * Throw to signal a save failure — the shell will display the error
-   * via Backstage's `alertApiRef`.
+   * Return false when no save has happened, for example if confirmation is
+   * pending. Throw to show an error via Backstage's `alertApiRef`.
    */
   onSave: SettingsSaver<T>;
 
@@ -138,7 +118,6 @@ export function SettingsShell<T extends Record<string, unknown>>({
   readOnly = false,
   idPrefix,
 }: Readonly<SettingsShellProps<T>>) {
-  const classes = useStyles();
   const alertApi = useApi(alertApiRef);
 
   const [formData, setFormData] = useState<T | undefined>(undefined);
@@ -176,8 +155,10 @@ export function SettingsShell<T extends Record<string, unknown>>({
       if (!evt.formData || readOnly) return;
       setSaving(true);
       try {
-        await onSave(evt.formData);
-        alertApi.post({ message: 'Settings saved.', severity: 'success' });
+        const saved = await onSave(evt.formData);
+        if (saved !== false) {
+          alertApi.post({ message: 'Settings saved.', severity: 'success' });
+        }
       } catch (err) {
         alertApi.post({
           message:
@@ -193,65 +174,64 @@ export function SettingsShell<T extends Record<string, unknown>>({
 
   if (loading) {
     return (
-      <CircularProgress
-        size={24}
-        style={{ display: 'block', margin: '24px auto' }}
-        aria-label="Loading settings"
-      />
+      <div role="progressbar" aria-label="Loading settings">
+        <Skeleton width="100%" height={40} />
+      </div>
     );
   }
 
   if (loadError) {
     return (
-      <Typography color="error" variant="body2">
-        Failed to load settings: {loadError.message}
-      </Typography>
+      <Alert
+        status="danger"
+        title={`Failed to load settings: ${loadError.message}`}
+      />
     );
   }
 
   return (
-    <div className={classes.root}>
+    <Flex direction="column" gap="3">
       {/* Form is typed as any to avoid RJSF validator generic variance issues */}
       <Form<any>
+        className={styles.form}
         schema={schema as any}
         uiSchema={uiSchema as any}
         formData={formData}
         validator={validator as any}
         onChange={handleChange as any}
         onSubmit={handleSubmit as any}
+        widgets={settingsWidgets}
+        templates={{ FieldTemplate: SettingsFieldTemplate }}
         idPrefix={idPrefix}
         disabled={readOnly || saving}
       >
         {/* Custom action bar — suppresses RJSF's default Submit button */}
-        <div className={classes.actions}>
+        <Flex gap="2" align="center" mt="4">
           <Button
-            variant="contained"
-            color="primary"
+            variant="primary"
             type="submit"
-            disabled={readOnly || saving}
+            isDisabled={readOnly || saving}
             aria-label={saveLabel}
           >
             {saveLabel}
             {saving && (
-              <CircularProgress
-                size={16}
-                className={classes.progress}
-                aria-label="Saving"
-              />
+              <span role="progressbar" aria-label="Saving">
+                …
+              </span>
             )}
           </Button>
           <Button
-            variant="outlined"
-            onClick={loadSettings}
-            disabled={saving}
+            variant="secondary"
+            onPress={loadSettings}
+            isDisabled={saving}
             aria-label={resetLabel}
           >
             {resetLabel}
           </Button>
-        </div>
+        </Flex>
       </Form>
 
       {children}
-    </div>
+    </Flex>
   );
 }

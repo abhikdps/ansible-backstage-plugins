@@ -11,7 +11,8 @@ import { PORTAL_CONTRIBUTIONS_ATTACHMENT } from './contributions';
 
 export interface AdminSettingsEditorProps {
   state: AdminSettingsState;
-  save(patch: Record<string, unknown>): Promise<void>;
+  /** Returns false when no save has happened, including while confirmation is pending. */
+  save(patch: Record<string, unknown>): Promise<void | false>;
 }
 
 export interface AdminSettingsParams {

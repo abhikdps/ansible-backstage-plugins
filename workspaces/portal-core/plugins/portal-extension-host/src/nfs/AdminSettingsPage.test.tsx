@@ -7,11 +7,12 @@ import {
 } from '@backstage/frontend-plugin-api';
 import { mockApis, renderTestApp } from '@backstage/frontend-test-utils';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import {
   AdminSettingsBlueprint,
   PageAccessBlueprint,
   portalSettingsReadPermission,
+  type AdminSettingsApply,
 } from '@ansible/portal-extension-api/alpha';
 import { AdminSettingsPage } from './AdminSettingsPage';
 import { createPortalContributionProvider } from './createPortalContributionProvider';
@@ -80,25 +81,33 @@ async function renderSettings({
   authorized = true,
   canEdit = true,
   includeAnotherOwner = false,
+  apply,
 }: {
   mode?: string;
   section?: string;
   authorized?: boolean;
   canEdit?: boolean;
   includeAnotherOwner?: boolean;
+  apply?: AdminSettingsApply;
 }) {
   const fetch = jest.fn(
-    async () =>
-      ({
-        ok: true,
-        json: async () => ({
-          revision: '1',
-          pendingRestart: false,
-          canEdit,
-          values: { url: 'https://example.test' },
-          fields: { url: { source: 'database', locked: false } },
-        }),
-      }) as Response,
+    async (input: RequestInfo | URL, _options?: RequestInit) => {
+      const url = String(input);
+      const json = (body: object | undefined) =>
+        ({ ok: true, json: async () => body }) as Response;
+      if (url.endsWith('/preview')) return json(apply);
+      if (url.endsWith('.save')) {
+        return json({ revision: '2', pendingRestart: apply?.mode !== 'live' });
+      }
+      return json({
+        revision: '1',
+        pendingRestart: false,
+        canEdit,
+        supportsApplyPreview: Boolean(apply),
+        values: { url: 'https://example.test' },
+        fields: { url: { source: 'database', locked: false } },
+      });
+    },
   );
   await renderTestApp({
     initialRouteEntries: [
@@ -223,6 +232,85 @@ it('keeps a draft when returning to the Portal tab', async () => {
   );
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('asks a generic restart question and preserves the draft on cancel', async () => {
+  const fetch = await renderSettings({
+    includeAnotherOwner: true,
+    section: 'independent.settings',
+    apply: { mode: 'automatic-restart' },
+  });
+  const url = await screen.findByRole('textbox', { name: 'URL' });
+  fireEvent.change(url, { target: { value: 'https://changed.example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Restart Portal to apply these changes?',
+  });
+  expect(dialog).not.toHaveTextContent(/AAP|sign in/);
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole('button', { name: 'Cancel' }),
+    ).toHaveFocus(),
+  );
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+    '/api/portal-admin/settings/independent.settings.read',
+    '/api/portal-admin/settings/independent.settings.save/preview',
+  ]);
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+  );
+  expect(url).toHaveValue('https://changed.example.test');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('saves the reviewed edit once and displays generic sign-in guidance when required', async () => {
+  const fetch = await renderSettings({
+    apply: { mode: 'automatic-restart', requiresSignIn: true },
+  });
+  fireEvent.change(await screen.findByRole('textbox', { name: 'URL' }), {
+    target: { value: 'https://changed.example.test' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(
+    'You’ll need to sign in again after the restart.',
+  );
+  expect(dialog).not.toHaveTextContent(/AAP/);
+  const confirm = within(dialog).getByRole('button', {
+    name: 'Save and restart',
+  });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  expect(
+    await screen.findByText('Settings saved. The Portal will restart.'),
+  ).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch.mock.calls[2][0]).toBe(
+    '/api/portal-admin/settings/aap.settings.save',
+  );
+  expect(JSON.parse(fetch.mock.calls[2][1]?.body as string)).toEqual({
+    expectedRevision: '1',
+    patch: { url: 'https://changed.example.test' },
+    restartConfirmed: true,
+  });
+});
+
+it.each(['manual-restart', 'live'] as const)(
+  'saves %s changes without a restart dialog',
+  async mode => {
+    const fetch = await renderSettings({ apply: { mode } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'URL' }), {
+      target: { value: 'https://changed.example.test' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(
+      JSON.parse(fetch.mock.calls[2][1]?.body as string),
+    ).not.toHaveProperty('restartConfirmed');
+  },
+);
 
 it('discovers another owner by category and stable ID without a host registration change', async () => {
   const fetch = await renderSettings({

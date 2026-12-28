@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   aapConnectionSettings,
   validAapConnection,
@@ -10,6 +11,7 @@ import {
 import {
   portalSettingsReadPermission,
   portalSettingsUpdatePermission,
+  type AdminSettingsApply,
   type AdminSettingsState,
 } from '@ansible/portal-extension-common';
 import type {
@@ -146,7 +148,7 @@ export function mountAdminSettings(options: {
   ]);
   const api = express.Router();
   api.post(
-    '/settings/:operationId',
+    ['/settings/:operationId', '/settings/:operationId/:action'],
     express.json({ limit: '16kb' }),
     async (request, response) => {
       response.set('Cache-Control', 'no-store');
@@ -157,12 +159,22 @@ export function mountAdminSettings(options: {
         },
       );
       const operation = request.params.operationId;
+      const preview = request.params.action === 'preview';
+      if (request.params.action && !preview) {
+        response.sendStatus(404);
+        return;
+      }
       const section = sections.find(
         item =>
           item.getOperationId === operation ||
           item.saveOperationId === operation,
       );
       if (!section) {
+        response.sendStatus(404);
+        return;
+      }
+      const saving = section.saveOperationId === operation;
+      if (preview && !saving) {
         response.sendStatus(404);
         return;
       }
@@ -173,7 +185,6 @@ export function mountAdminSettings(options: {
         ],
         { credentials },
       );
-      const saving = section.saveOperationId === operation;
       if (
         read.result !== AuthorizeResult.ALLOW ||
         (saving && edit.result !== AuthorizeResult.ALLOW)
@@ -182,7 +193,8 @@ export function mountAdminSettings(options: {
         return;
       }
       if (saving) {
-        const { expectedRevision, patch } = request.body ?? {};
+        const { expectedRevision, patch, restartConfirmed } =
+          request.body ?? {};
         if (
           typeof expectedRevision !== 'string' ||
           !patch ||
@@ -193,6 +205,26 @@ export function mountAdminSettings(options: {
           throw new InvalidSettings(
             'Supply a revision and at least one changed setting.',
           );
+        }
+        if (restartConfirmed === true) {
+          throw new SettingsConflict(
+            'Automatic restart is unavailable for this deployment.',
+          );
+        }
+        if (preview) {
+          const state = await readSelection(db);
+          if (state.selected_revision !== expectedRevision) {
+            throw new SettingsConflict(
+              'Settings changed. Reload before saving.',
+            );
+          }
+          const { document } = await readRevision(db, expectedRevision, key);
+          const updated = updateSection(section.id, document, patch);
+          const mode = isDeepStrictEqual(document, updated)
+            ? 'none'
+            : 'manual-restart';
+          response.json({ mode } satisfies AdminSettingsApply);
+          return;
         }
         const revision = await db.transaction(async transaction => {
           const state = await readSelection(transaction);
@@ -228,6 +260,7 @@ export function mountAdminSettings(options: {
         revision: state.selected_revision,
         pendingRestart: state.selected_revision !== state.verified_revision,
         canEdit: edit.result === AuthorizeResult.ALLOW,
+        supportsApplyPreview: true,
       } satisfies AdminSettingsState);
     },
   );

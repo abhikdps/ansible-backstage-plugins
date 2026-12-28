@@ -6,27 +6,26 @@ import {
   useMemo,
   useState,
 } from 'react';
+import type { MouseEvent } from 'react';
 import {
   configApiRef,
   discoveryApiRef,
   fetchApiRef,
   useApi,
 } from '@backstage/core-plugin-api';
-import Box from '@material-ui/core/Box';
-import MuiLink from '@material-ui/core/Link';
-import List from '@material-ui/core/List';
-import ListItem from '@material-ui/core/ListItem';
-import ListSubheader from '@material-ui/core/ListSubheader';
-import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
-  Content,
-  Header,
-  Page,
-  Progress,
-  WarningPanel,
-} from '@backstage/core-components';
+  Alert,
+  Button,
+  Container,
+  Flex,
+  Link,
+  Skeleton,
+  Text,
+} from '@backstage/ui';
+import { useLinkClickHandler, useSearchParams } from 'react-router-dom';
 import {
   portalContributionsApiRef,
+  type AdminSettingsApply,
   type AdminSettingsDescriptor,
   type AdminSettingsEditorProps,
   type AdminSettingsSaved,
@@ -34,6 +33,7 @@ import {
 } from '@ansible/portal-extension-api/alpha';
 import { SettingsShell, type SettingsShellProps } from '../SettingsShell';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { RestartConfirmationDialog } from './RestartConfirmationDialog';
 import { usePageAccess } from './usePageAccess';
 
 const settingsPageId = 'page:portal/admin-settings';
@@ -46,6 +46,19 @@ const categoryOrder = new Map(
     'Advanced',
   ].map((category, index) => [category, index]),
 );
+
+type SettingsEdit = {
+  expectedRevision: string;
+  patch: Record<string, unknown>;
+};
+
+function SettingsLoading() {
+  return (
+    <div role="progressbar" aria-label="Loading configuration">
+      <Skeleton width="100%" height={40} />
+    </div>
+  );
+}
 
 function SchemaEditor({
   descriptor,
@@ -63,7 +76,7 @@ function SchemaEditor({
             !(state.fields[field]?.secretPresent && !value),
         ),
       );
-      if (Object.keys(patch).length) await save(patch);
+      return Object.keys(patch).length ? save(patch) : false;
     },
     [save, state],
   );
@@ -103,6 +116,11 @@ function SettingsSection({
   const fetchApi = useApi(fetchApiRef);
   const [state, setState] = useState<AdminSettingsState>();
   const [error, setError] = useState(false);
+  const [confirmation, setConfirmation] = useState<{
+    edit: SettingsEdit;
+    requiresSignIn?: boolean;
+  }>();
+  const [restartRequested, setRestartRequested] = useState(false);
   const Editor = useMemo(
     () =>
       loadEditor &&
@@ -113,10 +131,14 @@ function SettingsSection({
   );
 
   const call = useCallback(
-    async <T,>(operation: string, body?: object): Promise<T> => {
+    async <T,>(
+      operation: string,
+      body?: object,
+      preview = false,
+    ): Promise<T> => {
       const base = await discovery.getBaseUrl('portal-admin');
       const result = await fetchApi.fetch(
-        `${base}/settings/${encodeURIComponent(operation)}`,
+        `${base}/settings/${encodeURIComponent(operation)}${preview ? '/preview' : ''}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -124,13 +146,12 @@ function SettingsSection({
         },
       );
       if (!result.ok) {
-        if (result.status === 409)
-          throw new Error(
-            'Settings changed. Reload the section before saving.',
-          );
         const data = await result.json().catch(() => undefined);
         throw new Error(
-          data?.message ?? `Settings request failed (HTTP ${result.status}).`,
+          data?.message ??
+            (result.status === 409
+              ? 'Settings changed. Reload the section before saving.'
+              : `Settings request failed (HTTP ${result.status}).`),
         );
       }
       return result.json();
@@ -150,68 +171,161 @@ function SettingsSection({
     void load();
   }, [load]);
 
-  async function save(patch: Record<string, unknown>) {
-    if (!state) return;
-    const saved = await call<AdminSettingsSaved>(settings.saveOperationId, {
-      expectedRevision: state.revision,
-      patch,
-    });
-    setState({ ...state, ...saved });
+  async function save(patch: Record<string, unknown>): Promise<void | false> {
+    if (!state?.canEdit || confirmation || restartRequested) return false;
+    const edit = { expectedRevision: state.revision, patch };
+    if (state.supportsApplyPreview) {
+      const apply = await call<AdminSettingsApply>(
+        settings.saveOperationId,
+        edit,
+        true,
+      );
+      switch (apply.mode) {
+        case 'none':
+          return false;
+        case 'automatic-restart':
+          setConfirmation({ edit, requiresSignIn: apply.requiresSignIn });
+          return false;
+        case 'live':
+        case 'manual-restart':
+          break;
+        default:
+          throw new Error('Unable to determine how these settings will apply.');
+      }
+    }
+    const saved = await call<AdminSettingsSaved>(
+      settings.saveOperationId,
+      edit,
+    );
+    setState(current => current && { ...current, ...saved });
     await load();
+    return undefined;
   }
 
   return (
     <section aria-label={settings.title}>
-      <h2>{settings.title}</h2>
-      {error && (
-        <p role="alert">
-          Settings are unavailable.{' '}
-          <button type="button" onClick={load}>
-            Reload section
-          </button>
-        </p>
-      )}
-      {!error && !state && <Progress />}
-      {!error && state && (
-        <>
-          {state.pendingRestart && (
-            <p role="status">Saved settings take effect after restart.</p>
-          )}
-          <button type="button" onClick={load}>
-            Reload section
-          </button>
-          <ul aria-label="Configuration sources">
-            {Object.entries(state.fields).map(([name, field]) => (
-              <li key={name}>
-                {(
-                  settings.schema.properties as
-                    | Record<string, { title?: string }>
-                    | undefined
-                )?.[name]?.title ?? name}
-                : {field.source}
-                {field.locked ? ' (read-only)' : ''}
-              </li>
-            ))}
-          </ul>
-          <fieldset
-            disabled={!state.canEdit}
-            style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-          >
-            <Suspense fallback={<Progress />}>
-              {Editor ? (
-                <Editor state={state} save={save} />
-              ) : (
-                <SchemaEditor
-                  descriptor={descriptor}
-                  state={state}
-                  save={save}
+      <Flex direction="column" gap="4">
+        <Text as="h2" variant="title-small">
+          {settings.title}
+        </Text>
+        {error && (
+          <Alert
+            status="danger"
+            title="Settings are unavailable"
+            customActions={
+              <Button variant="secondary" onPress={load}>
+                Reload section
+              </Button>
+            }
+          />
+        )}
+        {!error && !state && <SettingsLoading />}
+        {!error && state && (
+          <>
+            {restartRequested && (
+              <div role="status">
+                <Alert
+                  status="info"
+                  title="Settings saved. The Portal will restart."
                 />
-              )}
-            </Suspense>
-          </fieldset>
-        </>
-      )}
+              </div>
+            )}
+            {state.pendingRestart && !restartRequested && (
+              <div role="status">
+                <Alert
+                  status="warning"
+                  title="Saved settings take effect after restart."
+                />
+              </div>
+            )}
+            <Flex justify="end">
+              <Button
+                variant="secondary"
+                onPress={load}
+                isDisabled={restartRequested}
+              >
+                Reload section
+              </Button>
+            </Flex>
+            <ul
+              aria-label="Configuration sources"
+              style={{ margin: 0, paddingInlineStart: 24 }}
+            >
+              {Object.entries(state.fields).map(([name, field]) => (
+                <li key={name}>
+                  <Text>
+                    {(
+                      settings.schema.properties as
+                        | Record<string, { title?: string }>
+                        | undefined
+                    )?.[name]?.title ?? name}
+                    {': '}
+                    {field.source}
+                    {field.locked ? ' (read-only)' : ''}
+                  </Text>
+                </li>
+              ))}
+            </ul>
+            <fieldset
+              disabled={!state.canEdit || restartRequested}
+              style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+            >
+              <Suspense fallback={<SettingsLoading />}>
+                {Editor ? (
+                  <Editor state={state} save={save} />
+                ) : (
+                  <SchemaEditor
+                    descriptor={descriptor}
+                    state={state}
+                    save={save}
+                  />
+                )}
+              </Suspense>
+            </fieldset>
+          </>
+        )}
+        {confirmation && (
+          <RestartConfirmationDialog
+            requiresSignIn={confirmation.requiresSignIn}
+            onCancel={() => setConfirmation(undefined)}
+            onConfirm={async () => {
+              const saved = await call<AdminSettingsSaved>(
+                settings.saveOperationId,
+                {
+                  ...confirmation.edit,
+                  restartConfirmed: true,
+                },
+              );
+              setState(current => current && { ...current, ...saved });
+              setRestartRequested(true);
+              setConfirmation(undefined);
+            }}
+          />
+        )}
+      </Flex>
     </section>
+  );
+}
+
+function SectionLink({
+  search,
+  selected,
+  title,
+}: {
+  search: string;
+  selected: boolean;
+  title: string;
+}) {
+  const navigate = useLinkClickHandler(search);
+  return (
+    <Link
+      href={search}
+      onClick={event => navigate(event as MouseEvent<HTMLAnchorElement>)}
+      aria-current={selected ? 'page' : undefined}
+      weight={selected ? 'bold' : undefined}
+    >
+      {title}
+    </Link>
   );
 }
 
@@ -240,38 +354,36 @@ function SettingsSections({
       : sections.find(section => section.settings.id === requestedSection);
 
   return (
-    <Box display="flex" flexWrap="wrap" style={{ gap: 24 }}>
+    <Flex align="start" gap="6" style={{ flexWrap: 'wrap' }}>
       {sections.length > 0 && (
-        <Box component="nav" aria-label="Configuration sections">
-          {ordered.map(([category, group]) => (
-            <List
-              key={category}
-              dense
-              subheader={
-                <ListSubheader disableSticky>{category}</ListSubheader>
-              }
-            >
-              {group.map(({ settings }) => {
-                const isSelected = selected?.settings.id === settings.id;
-                const params = new URLSearchParams(searchParams);
-                params.set('section', settings.id);
-                return (
-                  <ListItem key={settings.id} selected={isSelected}>
-                    <MuiLink
-                      component={RouterLink}
-                      to={{ search: params.toString() }}
-                      aria-current={isSelected ? 'page' : undefined}
-                    >
-                      {settings.title}
-                    </MuiLink>
-                  </ListItem>
-                );
-              })}
-            </List>
-          ))}
-        </Box>
+        <nav aria-label="Configuration sections">
+          <Flex direction="column" gap="4">
+            {ordered.map(([category, group]) => (
+              <Flex key={category} direction="column" gap="2">
+                <Text as="h2" variant="body-small" weight="bold">
+                  {category}
+                </Text>
+                <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                  {group.map(({ settings }) => {
+                    const params = new URLSearchParams(searchParams);
+                    params.set('section', settings.id);
+                    return (
+                      <li key={settings.id}>
+                        <SectionLink
+                          search={`?${params.toString()}`}
+                          selected={selected?.settings.id === settings.id}
+                          title={settings.title}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              </Flex>
+            ))}
+          </Flex>
+        </nav>
       )}
-      <Box flex="1" minWidth={0}>
+      <div style={{ flex: '1 1 24rem', minWidth: 0, maxWidth: '48rem' }}>
         {selected ? (
           <ErrorBoundary
             key={selected.settings.id}
@@ -280,7 +392,8 @@ function SettingsSections({
             <SettingsSection descriptor={selected} />
           </ErrorBoundary>
         ) : (
-          <WarningPanel
+          <Alert
+            status="warning"
             title={
               requestedSection === null
                 ? 'No configuration sections are enabled'
@@ -288,8 +401,8 @@ function SettingsSections({
             }
           />
         )}
-      </Box>
-    </Box>
+      </div>
+    </Flex>
   );
 }
 
@@ -309,17 +422,19 @@ export function AdminSettingsPage() {
   );
   const enabled = config.getOptionalBoolean('ansible.portal.settings.enabled');
   return (
-    <Page themeId="tool">
-      <Header title="Portal configuration" />
-      <Content>
-        {loading && enabled && <Progress />}
+    <Container py="6">
+      <Flex direction="column" gap="6">
+        <Text as="h1" variant="title-large">
+          Portal configuration
+        </Text>
+        {loading && enabled && <SettingsLoading />}
         {(!enabled || (!loading && !allowed)) && (
-          <WarningPanel title="Portal configuration unavailable" />
+          <Alert status="warning" title="Portal configuration unavailable" />
         )}
         {enabled && !loading && allowed && (
           <SettingsSections sections={sections} />
         )}
-      </Content>
-    </Page>
+      </Flex>
+    </Container>
   );
 }

@@ -1,6 +1,6 @@
 # Portal onboarding and extensible administration
 
-**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the initial experiments. Phases 1 through 6 have local verification. The Phase 7 design is recorded below and implementation is on hold. Stock RHDH rollout remains in Phase 9.
+**Local implementation** on `feat/portal-admin-onboarding` from main `51e3fa64`. The [Phase 0 findings](phase-0-findings.md) record the initial experiments. Phases 1 through 6 have local verification. Phase 7 starts with the BUI admin settings page and shared restart confirmation. Stock RHDH rollout remains in Phase 9.
 
 Bring the first-run setup, connection management, recovery and automation workflows from [PR #222](https://github.com/ansible/ansible-backstage-plugins/pull/222/files) into the native portal. The host owns the setup lifecycle and administration experience through its plugins. Plugin owners contribute their settings through the SDK and retain their domain logic. Downstream RHDH has an immutable base application. Ship the feature through dynamic plugins and supported deployment configuration. A new contributor should require only its own package changes and deployment configuration.
 
@@ -290,6 +290,10 @@ Add **“You’ll need to sign in again after the restart.”** when the backend
 | AAP and OAuth activation     | On a resumed local profile, an authorized save restarts once and the expected revision serves traffic. Gateway and service token changes reach the real consumers. The AAP sign-in extension shows the guidance for a new administrator handoff when OAuth changes. Exercise stale editors, duplicate requests, failed startup, failed handoff and rollback.                   |
 | PAH add, edit and remove     | An added repository syncs, changed schedules take effect, and removals stop future work and clear only the removed source's catalog entries. Verify the backend process remains running, including when removal races with an in-flight fetch.                                                                                                                                 |
 | Compatibility and recovery   | Exercise operator-locked values, prior saved revisions, legacy and split roots, disablement and re-enable, interrupted reconciliation, and repeat startup. Verify repository ownership, schedules and unrelated sources through migration.                                                                                                                                     |
+
+### Initial Phase 7 local verification
+
+The BUI administration page and editors passed browser checks for AAP sign-in, deep links, and saving AAP and PAH edits with manual activation. The backend preview validated the proposed edit and revision without saving. An automatic-restart fixture verified the generic confirmation, optional reauthentication notice and draft preservation on cancel. The frontend tests verified a single confirmed submission. The local supervisor integration, live PAH reconciliation and standalone BUI wizard are pending.
 
 ## Phase 9 RHDH rollout and recovery
 

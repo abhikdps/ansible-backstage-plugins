@@ -156,6 +156,7 @@ it('applies both contributors across restarts and filters PAH when disabled', as
         .execute(aapConnectionSettings.getOperationId)
         .expect(200);
       expect(read.body.fields.token.secretPresent).toBe(true);
+      expect(read.body.supportsApplyPreview).toBe(true);
       expect(read.text).not.toContain(initial.token);
       expect(read.text).not.toContain(initial.clientSecret);
       editable = false;
@@ -165,12 +166,36 @@ it('applies both contributors across restarts and filters PAH when disabled', as
           patch: { clientId: 'denied' },
         })
         .expect(403);
+      const previewId = `${aapConnectionSettings.saveOperationId}/preview`;
+      const change = {
+        expectedRevision: read.body.revision,
+        patch: { baseUrl: 'https://changed.example.test', token: '' },
+      };
+      await current.execute(previewId, change).expect(403);
       editable = true;
-      const aap = await current
-        .execute(aapConnectionSettings.saveOperationId, {
-          expectedRevision: read.body.revision,
-          patch: { baseUrl: 'https://changed.example.test', token: '' },
+      await current
+        .execute(previewId, change)
+        .expect(200, { mode: 'manual-restart' });
+      await current
+        .execute(previewId, {
+          ...change,
+          patch: { baseUrl: initial.baseUrl },
         })
+        .expect(200, { mode: 'none' });
+      await current
+        .execute(previewId, { ...change, expectedRevision: 'stale' })
+        .expect(409);
+      await current
+        .execute(aapConnectionSettings.saveOperationId, {
+          ...change,
+          restartConfirmed: true,
+        })
+        .expect(409);
+      await current
+        .execute(aapConnectionSettings.getOperationId)
+        .expect(200, read.body);
+      const aap = await current
+        .execute(aapConnectionSettings.saveOperationId, change)
         .expect(200);
       await current
         .execute(pahRepositorySettings.saveOperationId, {
