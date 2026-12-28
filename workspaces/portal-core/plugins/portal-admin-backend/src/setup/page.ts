@@ -42,9 +42,9 @@ function wizardForm(wizard: NonNullable<LocalSetup['wizard']>) {
     </section>
     <section data-step hidden>
       <h2 tabindex="-1">Apply and test</h2>
-      <p>Save the connection and selected organizations. Restart the portal, then sign in with an AAP administrator to complete setup.</p>
+      <p>${wizard.localDev ? 'Save the connection and selected organizations. The local Portal will restart automatically.' : 'Save the connection and selected organizations. Restart the portal, then sign in with an AAP administrator to complete setup.'}</p>
       <button type="button" data-back>Back</button>
-      <button type="submit">Save settings for restart</button>
+      <button type="submit">${wizard.localDev ? 'Save and restart' : 'Save settings for restart'}</button>
     </section>
   </form>
   <form method="post" action="${SETUP_PATH}/end">
@@ -108,7 +108,7 @@ export function setupPage(
       <h1>Portal setup</h1>
       <p role="status" data-status>${message ? escapeHtml(message) : ''}</p>
       ${form}
-      ${wizard ? `<div data-pending-restart${settings?.pendingRestart ? '' : ' hidden'}><a hidden href="${escapeHtml(wizard.appUrl)}">Open portal sign-in</a></div>` : ''}
+      ${wizard ? `<div data-pending-restart${wizard.localDev ? ' data-local-dev' : ''}${settings?.revision ? ` data-revision="${escapeHtml(settings.revision)}"` : ''}${settings?.pendingRestart ? '' : ' hidden'}><a hidden href="${escapeHtml(wizard.appUrl)}">Open portal sign-in</a></div>` : ''}
     </main>
   </body>
 </html>`;

@@ -1,0 +1,318 @@
+# Test the Phase 5 wizard locally
+
+## Fresh setup with automatic restart
+
+From the repository root on `feat/portal-admin-onboarding`, install dependencies
+and start the Portal. Keep this terminal open.
+
+```bash
+yarn install --immutable
+yarn start:fresh
+```
+
+Open the **Wizard** URL printed by the command and paste the **Enrollment token**
+from the same terminal. Enter the AAP gateway URL, service token, OAuth client ID,
+and OAuth client secret in the wizard. AAP can be offline until you select
+**Check connection**. For a real AAP instance, create the OAuth application and
+service token as described below and register the **OAuth callback** printed by
+the launcher. If AAP uses a private CA, set `NODE_EXTRA_CA_CERTS` before launch.
+
+To test with synthetic data instead, start the fixture in a second terminal.
+With default ports, use `http://127.0.0.1:17077` and the credentials in the
+[fixture table](#4-test-fresh-setup-in-the-browser).
+
+```bash
+node .sdlc/specs/001-portal-admin-onboarding/fixtures/aap.cjs
+```
+
+Confirm the callback, select organizations, and select **Save and restart**.
+Wait for **Open portal sign-in**, then use **RH AAP**. The launcher prints the
+revision it restarts for and the Portal URL when the app is ready.
+
+Press Ctrl+C to stop the launcher and both Portal processes. To reopen the same
+profile, use the printed `yarn start:fresh --resume` command. Running
+`yarn start:fresh` again creates an empty profile. If you need different ports,
+pass `--app-port` and `--backend-port` and use the matching ports in the OAuth
+callback and the fixture's `PORTAL_TEST_APP_PORT` and `PORTAL_TEST_BACKEND_PORT`.
+
+## Manual restart and preconfigured upgrade
+
+The remaining steps use `yarn start` directly to exercise manual activation and
+the preconfigured upgrade path. Use these commands when testing operator
+configuration precedence or comparing against the supervised flow.
+
+## 1. Install dependencies
+
+Run from a checkout of `feat/portal-admin-onboarding` with Node.js 22 or 24.
+Use a fresh terminal and a checkout without AAP values in `.env`, `.env.yarn`,
+or `app-config.local.yaml`. A complete operator configuration opens the normal
+portal, and a partial configuration closes enrollment.
+
+```bash
+yarn install --immutable
+```
+
+The examples use ports `3000`, `7007`, and `17077`. If needed, set
+`PORTAL_TEST_APP_PORT`, `PORTAL_TEST_BACKEND_PORT`, or `PORTAL_TEST_AAP_PORT`
+before generating the profile. Use the printed URLs consistently. The wizard
+checks that browser submissions come from its configured origin.
+
+## 2. Create an isolated profile
+
+### Prepare credentials for a real AAP instance
+
+In AAP, create a dedicated **Confidential** OAuth application with the
+**Authorization code** grant. Register the exact callback printed by the
+profile generator. With default ports it is
+`http://127.0.0.1:7007/api/auth/rhaap/handler/frame`. If your AAP deployment
+requires an HTTPS redirect, use a Portal dev deployment with a trusted HTTPS
+callback. Create a separate **Read** API token for the service account with
+access to the organizations and catalog data you intend to sync. Have the
+token, OAuth client ID, and client secret ready to enter in the wizard.
+[Red Hat OAuth and token setup](https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.6/install-proc_self_service_create_oauth_app).
+
+For the manual profile below, explicitly allowlist the real gateway URL before
+generating the profile. Enter the same URL in the wizard. The one-command flow
+above selects the URL in the wizard.
+
+```bash
+export PORTAL_TEST_AAP_URL=https://aap.example.com
+# For a gateway that uses a private CA, also set:
+# export NODE_EXTRA_CA_CERTS=/absolute/path/to/company-ca.pem
+```
+
+### Generate the profile
+
+Leave `PORTAL_TEST_AAP_URL` unset to use the fixture.
+
+Run this in Terminal A from the repository root. It creates an enrollment
+credential, a disposable SQLite database, and keys that persist across
+restarts. The printed path is also needed in Terminal B when using the fixture.
+
+```bash
+export PORTAL_TEST_PROFILE="$(mktemp -d /tmp/portal-wizard.XXXXXX)"
+
+node <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomBytes } = require('node:crypto');
+
+const dir = process.env.PORTAL_TEST_PROFILE;
+const appPort = Number(process.env.PORTAL_TEST_APP_PORT || 3000);
+const backendPort = Number(process.env.PORTAL_TEST_BACKEND_PORT || 7007);
+const aapPort = Number(process.env.PORTAL_TEST_AAP_PORT || 17077);
+const appUrl = `http://127.0.0.1:${appPort}`;
+const backendUrl = `http://127.0.0.1:${backendPort}`;
+const realAapUrl = process.env.PORTAL_TEST_AAP_URL;
+const aapUrl = realAapUrl || `http://127.0.0.1:${aapPort}`;
+const credentialFile = path.join(dir, 'enrollment.json');
+const catalogFile = path.join(dir, 'catalog.yaml');
+const dbDir = path.join(dir, 'db');
+const write = (file, contents) =>
+  fs.writeFileSync(file, contents, { mode: 0o600, flag: 'wx' });
+
+fs.mkdirSync(dbDir, { mode: 0o700 });
+write(path.join(dbDir, 'portal-admin.sqlite'), '');
+write(credentialFile, JSON.stringify({
+  token: randomBytes(32).toString('base64url'),
+  expiresAt: new Date(Date.now() + 55 * 60_000).toISOString(),
+}, null, 2) + '\n');
+
+const jsonConfig = {
+  app_baseUrl: appUrl,
+  app_packages_include: [],
+  backend_baseUrl: backendUrl,
+  backend_listen_host: '127.0.0.1',
+  backend_listen_port: backendPort,
+  backend_cors_origin: appUrl,
+  backend_database_plugin: {
+    'portal-admin': {
+      connection: { directory: dbDir, filename: 'portal-admin.sqlite' },
+    },
+  },
+  ansible_portal_onboarding: {
+    enabled: true,
+    freshInstall: true,
+    credentialFile,
+    allowedAapUrls: [aapUrl],
+  },
+  ansible_portal_settings_enabled: true,
+  ansible_compliance_enabled: false,
+  enableExperimentalRedirectFlow: false,
+};
+if (!realAapUrl) {
+  const identities = ['wizard-admin', 'aap-user-1'];
+  write(catalogFile, identities.map(name => [
+    'apiVersion: backstage.io/v1alpha1',
+    'kind: User',
+    'metadata:',
+    `  name: ${name}`,
+    '  annotations:',
+    "    aap.platform/is_superuser: 'true'",
+    'spec:',
+    '  profile:',
+    '    displayName: Wizard Admin',
+    '    email: wizard-admin@example.test',
+    '  memberOf: []',
+  ].join('\n')).join('\n---\n') + '\n');
+  Object.assign(jsonConfig, {
+    auth_providers_rhaap_development_signIn_resolvers: [
+      { resolver: 'usernameMatchingUser' },
+    ],
+    catalog_locations: [{ type: 'file', target: catalogFile }],
+    catalog_rules: [{ allow: [
+      'Component', 'System', 'Domain', 'Group', 'User',
+      'Resource', 'Location', 'Template', 'API',
+    ] }],
+    permission_rbac_admin_users: identities.map(name => ({ name: `user:default/${name}` })),
+    permission_rbac_admin_superUsers: identities.map(name => ({ name: `user:default/${name}` })),
+  });
+}
+const env = {
+  PORTAL_TEST_AAP_MODE: realAapUrl ? 'real' : 'fixture',
+  PORTAL_TEST_APP_PORT: appPort,
+  PORTAL_TEST_BACKEND_PORT: backendPort,
+  PORTAL_TEST_AAP_PORT: aapPort,
+  BACKEND_SECRET: randomBytes(32).toString('base64'),
+  AUTH_SIGNING_KEY: randomBytes(32).toString('base64'),
+  ...Object.fromEntries(Object.entries(jsonConfig).map(([key, value]) =>
+    [`APP_CONFIG_${key}`, JSON.stringify(value)])),
+};
+const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
+write(path.join(dir, 'profile.env'), Object.entries(env).map(([key, value]) =>
+  `export ${key}=${quote(value)}`).join('\n') + '\n');
+
+console.log(`Profile directory  ${dir}`);
+console.log(`Wizard             ${backendUrl}/api/portal-admin/setup`);
+console.log(`Portal             ${appUrl}/`);
+console.log(`AAP URL            ${aapUrl}`);
+console.log(`OAuth callback     ${backendUrl}/api/auth/rhaap/handler/frame`);
+NODE
+```
+
+This profile sets `app.packages.include` to an empty list to skip discovery
+of the optional Content Management frontend. In this branch that package
+brings Node.js-only modules into the local browser build.
+
+## 3. Start the Portal
+
+For a real AAP instance, go straight to the Terminal A command below. For the
+fixture, go to the repository root in **Terminal B**, set the profile path to
+the value printed in Terminal A, and keep the fixture running.
+
+```bash
+export PORTAL_TEST_PROFILE=/tmp/portal-wizard.REPLACE_ME
+. "$PORTAL_TEST_PROFILE/profile.env"
+node .sdlc/specs/001-portal-admin-onboarding/fixtures/aap.cjs
+```
+
+In **Terminal A**, start the Portal from the repository root. This command
+clears inherited Portal config environment variables for the child process
+and then loads the generated profile.
+
+```bash
+bash -c '
+  for key in ${!APP_CONFIG_@}; do unset "$key"; done
+  unset AAP_HOST AAP_API_TOKEN AAP_AUTH_CLIENT_ID AAP_AUTH_CLIENT_SECRET
+  . "$1/profile.env"
+  if [[ "$2" == upgrade ]]; then
+    if [[ "$PORTAL_TEST_AAP_MODE" != fixture ]]; then
+      echo "The scripted upgrade check requires a fixture profile." >&2
+      exit 1
+    fi
+    export AAP_HOST="http://127.0.0.1:$PORTAL_TEST_AAP_PORT"
+    export AAP_API_TOKEN=wizard-token
+    export AAP_AUTH_CLIENT_ID=wizard-client
+    export AAP_AUTH_CLIENT_SECRET=wizard-secret
+  fi
+  exec yarn start
+' _ "$PORTAL_TEST_PROFILE" fresh
+```
+
+Open the wizard URL printed in step 2. With default ports it is
+[http://127.0.0.1:7007/api/portal-admin/setup](http://127.0.0.1:7007/api/portal-admin/setup).
+The app on port `3000` is the bundled Portal sign-in.
+
+## 4. Test fresh setup in the browser
+
+1. Read the `token` in `$PORTAL_TEST_PROFILE/enrollment.json` and paste it
+   into **Enrollment token**. Select **Claim setup**. The credential expires
+   55 minutes after generation.
+2. Fill in the connection form and select **Check connection**. If you are
+   using a real instance, enter the allowlisted gateway URL and the token and
+   OAuth credentials you obtained in step 2.
+
+   | Field               | Fixture value                         |
+   | ------------------- | ------------------------------------- |
+   | AAP URL             | The AAP fixture URL printed in step 2 |
+   | Service token       | `wizard-token`                        |
+   | OAuth client ID     | `wizard-client`                       |
+   | OAuth client secret | `wizard-secret`                       |
+
+3. Confirm the displayed callback. With default ports it is
+   `http://127.0.0.1:7007/api/auth/rhaap/handler/frame`.
+4. Choose the organizations to sync. The fixture offers **Engineering** and
+   **Platform**. Select **Review**, then **Save settings for restart**.
+5. Stop **Terminal A** with Ctrl+C. Run the same **Portal** command from step 3
+   with the same profile and `fresh` argument. If using the fixture, leave
+   Terminal B running.
+6. Return to the pending wizard page. It detects the running revision and shows
+   **Open portal sign-in**. If you closed the page, open the Portal URL printed
+   in step 2. Choose **RH AAP** and sign in with an AAP superuser to check
+   **Administration → Portal configuration** under the bundled app's default
+   RBAC configuration. With the fixture, use its synthetic **Wizard Admin**
+   account.
+
+Check the revision before and after restart using the backend URL. With
+default ports:
+
+```bash
+curl -fsS http://127.0.0.1:7007/api/portal-admin/setup/status
+```
+
+Expect `{"state":"pending-restart"}` after Apply and
+`{"state":"running","revision":"…"}` after restart. Prepare a new profile
+for a separate fresh run. Each profile gets a fresh enrollment credential,
+database, and keys.
+
+## 5. Test the preconfigured upgrade with the fixture
+
+1. Stop Terminal A and run `unset PORTAL_TEST_AAP_URL`. In that terminal,
+   repeat the profile generator from step 2 to create a second profile
+   with a fresh SQLite database. Keep the same ports and leave the fixture
+   running.
+2. Run the **Portal** command from step 3 with the final argument changed
+   from `fresh` to `upgrade`. This supplies the complete AAP connection
+   through operator environment variables.
+3. Open the Portal and choose **RH AAP**. Expect the usual sign-in. With
+   default ports, the following requests should return HTTP `404` and
+   `302` respectively.
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:7007/api/portal-admin/setup/status
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  'http://127.0.0.1:7007/api/auth/rhaap/start?env=development'
+```
+
+## Stop and troubleshoot
+
+- Press Ctrl+C in Terminal A to stop the Portal and in Terminal B if you
+  started the fixture. Keep the profile directory if you want to resume a
+  saved configuration.
+- If the first page shows a simple validation form, check
+  `ansible.portal.onboarding.allowedAapUrls` and
+  `ansible.portal.settings.enabled` in the loaded profile.
+- If the wizard skips setup or reports partial AAP configuration on a fresh
+  run, check for AAP values in the checkout's local config or dotenv files.
+- If connection validation fails, check the exact allowlisted URL, the
+  service token's access to AAP organizations, and the Node trust store.
+  If sign-in fails immediately after restart, retry once the catalog has
+  processed the AAP users, or the local users if you are using the fixture.
+
+The bundled app uses its normal sign-in screen. To test the separate
+**Complete setup** OAuth handoff, use the
+[stock RHDH deployment profile](../../../workspaces/portal-core/plugins/portal-admin-backend/README.md)
+with the AAP Auth frontend and backend plugins. The
+[Phase 5 verification](plan.md#phase-5-verification) records the stock-image
+results.

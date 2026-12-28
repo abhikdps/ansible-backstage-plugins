@@ -5,6 +5,7 @@ import {
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
 import {
+  isLoopback,
   requireSettingsDatabaseFile,
   SETUP_PATH,
   SETUP_PLUGIN_ID,
@@ -21,6 +22,7 @@ import {
 import { setupPage, type SetupPageSettings } from './page';
 import { createSetupSessions } from './sessions';
 import {
+  canonicalBase,
   discoverOrganizations,
   organizationPolicy,
   selectOrganizations,
@@ -59,7 +61,7 @@ function reply(
   }
 }
 
-function aapValidationError(body?: Record<string, unknown>) {
+function aapValidationError(body?: Record<string, unknown>, localDev = false) {
   if (
     typeof body?.baseUrl !== 'string' ||
     ['token', 'clientId', 'clientSecret'].some(key => {
@@ -73,7 +75,7 @@ function aapValidationError(body?: Record<string, unknown>) {
     const url = new URL(body.baseUrl);
     const localHttp =
       url.protocol === 'http:' &&
-      ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
+      (isLoopback(url.hostname) || (!localDev && url.hostname === 'localhost'));
     if (
       (url.protocol === 'https:' || localHttp) &&
       !url.username &&
@@ -114,6 +116,11 @@ export function createSetupPlugin(setup: LocalSetup) {
           const wizard = enabled ? setup.wizard : undefined;
           const settings = { enabled, wizard };
           const policy = organizationPolicy(config, environment);
+          const expectedHost = new URL(setup.origin).host;
+          let checkedTarget: { session: string; url: string } | undefined;
+          const pendingMessage = wizard?.localDev
+            ? 'Settings saved. Restarting the local Portal…'
+            : 'Settings saved. Restart the backend to load the revision.';
 
           const cookieOptions = {
             httpOnly: true,
@@ -134,8 +141,9 @@ export function createSetupPlugin(setup: LocalSetup) {
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             });
             if (
-              request.method === 'POST' &&
-              request.get('origin') !== setup.origin
+              (wizard?.localDev && request.get('host') !== expectedHost) ||
+              (request.method === 'POST' &&
+                request.get('origin') !== setup.origin)
             ) {
               reply(
                 request,
@@ -159,6 +167,10 @@ export function createSetupPlugin(setup: LocalSetup) {
             response.json({
               state:
                 selection?.mode === 'revision' ? 'pending-restart' : 'setup',
+              ...(wizard?.localDev &&
+                selection?.selected_revision && {
+                  revision: selection.selected_revision,
+                }),
             });
           });
           if (wizard) {
@@ -175,8 +187,11 @@ export function createSetupPlugin(setup: LocalSetup) {
           }
 
           router.get('/setup', async (request, response) => {
-            const pendingRestart =
-              enabled && (await readSelection(db)).mode === 'revision';
+            const selection = enabled ? await readSelection(db) : undefined;
+            const pendingRestart = selection?.mode === 'revision';
+            const message = wizard?.localDev
+              ? pendingMessage
+              : 'A revision is saved. Restart the backend to load it.';
             const session = getSession(request);
             reply(
               request,
@@ -187,10 +202,14 @@ export function createSetupPlugin(setup: LocalSetup) {
                   session &&
                   (await sessions.isActive(session)),
               ),
-              pendingRestart
-                ? 'A revision is saved. Restart the backend to load it.'
-                : undefined,
-              { ...settings, pendingRestart },
+              pendingRestart ? message : undefined,
+              {
+                ...settings,
+                pendingRestart,
+                revision: wizard?.localDev
+                  ? (selection?.selected_revision ?? undefined)
+                  : undefined,
+              },
             );
           });
           router.post('/setup/claim', async (request, response) => {
@@ -269,16 +288,26 @@ export function createSetupPlugin(setup: LocalSetup) {
               '/setup/discover',
               requireSession,
               async (request, response) => {
-                const invalid = aapValidationError(request.body);
+                const invalid = aapValidationError(
+                  request.body,
+                  wizard.localDev,
+                );
                 if (invalid) {
                   reply(request, response, 400, true, invalid, settings);
                   return;
                 }
                 try {
+                  const target = canonicalBase(request.body.baseUrl);
                   const organizations = await discoverOrganizations(
                     request.body,
-                    wizard.allowedAapUrls,
+                    wizard.localDev ? [target] : wizard.allowedAapUrls,
                   );
+                  if (wizard.localDev) {
+                    checkedTarget = {
+                      session: getSession(request),
+                      url: target,
+                    };
+                  }
                   response.json({ organizations, policy });
                 } catch {
                   reply(
@@ -286,7 +315,9 @@ export function createSetupPlugin(setup: LocalSetup) {
                     response,
                     422,
                     true,
-                    'Could not list AAP organizations. Check the approved AAP URL and service token.',
+                    wizard.localDev
+                      ? 'Could not list AAP organizations. Check the AAP URL, TLS certificate, and service token.'
+                      : 'Could not list AAP organizations. Check the approved AAP URL and service token.',
                     settings,
                   );
                 }
@@ -298,7 +329,10 @@ export function createSetupPlugin(setup: LocalSetup) {
               '/setup/apply',
               requireSession,
               async (request, response) => {
-                const error = aapValidationError(request.body);
+                const error = aapValidationError(
+                  request.body,
+                  wizard?.localDev,
+                );
                 if (error) {
                   reply(request, response, 400, true, error, settings);
                   return;
@@ -324,10 +358,26 @@ export function createSetupPlugin(setup: LocalSetup) {
                 const candidate = { baseUrl, token, clientId, clientSecret };
                 let identity: ReturnType<typeof selectOrganizations>;
                 if (wizard) {
+                  const target = canonicalBase(baseUrl);
+                  if (
+                    wizard.localDev &&
+                    (checkedTarget?.session !== getSession(request) ||
+                      checkedTarget.url !== target)
+                  ) {
+                    reply(
+                      request,
+                      response,
+                      422,
+                      true,
+                      'Check the connection to this AAP gateway before saving.',
+                      settings,
+                    );
+                    return;
+                  }
                   try {
                     const organizations = await discoverOrganizations(
                       candidate,
-                      wizard.allowedAapUrls,
+                      wizard.localDev ? [target] : wizard.allowedAapUrls,
                     );
                     identity = selectOrganizations(
                       request.body.organizations,
@@ -381,18 +431,11 @@ export function createSetupPlugin(setup: LocalSetup) {
                     return;
                   }
                   response.clearCookie(cookieName, cookieOptions);
-                  reply(
-                    request,
-                    response,
-                    201,
-                    false,
-                    'Settings saved. Restart the backend to load the revision.',
-                    {
-                      ...settings,
-                      pendingRestart: true,
-                      revision,
-                    },
-                  );
+                  reply(request, response, 201, false, pendingMessage, {
+                    ...settings,
+                    pendingRestart: true,
+                    revision,
+                  });
                 } catch (failure) {
                   if (!(failure instanceof SettingsConflict)) {
                     throw failure;

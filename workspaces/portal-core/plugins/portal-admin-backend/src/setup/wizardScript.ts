@@ -3,6 +3,7 @@ const wizard = document.querySelector('[data-setup-wizard]');
 const pending = document.querySelector('[data-pending-restart]');
 const status = document.querySelector('[data-status]');
 const base = '/api/portal-admin/setup';
+const localDev = pending?.hasAttribute('data-local-dev');
 
 async function request(path, body) {
   const response = await fetch(base + path, {
@@ -11,26 +12,37 @@ async function request(path, body) {
     ...(body && { method: 'POST', body: JSON.stringify(body) }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message || 'The setup request could not be completed.');
+  if (!response.ok) {
+    const error = new Error(data.message || 'The setup request could not be completed.');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 function waitForRestart(revision) {
-  const timer = setInterval(async () => {
+  const deadline = Date.now() + 240_000;
+  async function check() {
     try {
       const running = await request('/status');
       if (running.state === 'running' && (!revision || running.revision === revision)) {
-        clearInterval(timer);
         status.textContent = 'The saved configuration is running. Open the portal to test AAP sign-in.';
         pending.querySelector('a').hidden = false;
+        return;
       }
     } catch {
       // The backend can be temporarily unavailable during restart.
     }
-  }, 2500);
+    if (localDev && Date.now() >= deadline) {
+      status.textContent = 'The Portal did not report the saved configuration. Check the terminal for startup or recovery details.';
+      return;
+    }
+    setTimeout(check, 2500);
+  }
+  setTimeout(check, 2500);
 }
 
-if (pending && !pending.hidden) waitForRestart();
+if (pending && !pending.hidden) waitForRestart(pending.dataset.revision);
 
 if (wizard) {
   const steps = Array.from(wizard.querySelectorAll('[data-step]'));
@@ -99,12 +111,23 @@ if (wizard) {
     event.preventDefault();
     if (current !== 3) return;
     run(async () => {
-      const result = await request('/apply', { ...connection(), organizations: selected(), expectedRevision: null });
+      let result;
+      try {
+        result = await request('/apply', { ...connection(), organizations: selected(), expectedRevision: null });
+      } catch (error) {
+        if (!localDev || error.status) throw error;
+        // A committed save can restart the backend while this tab is waiting.
+        const observed = await request('/status').catch(() => undefined);
+        if (observed?.state === 'setup') throw error;
+        result = observed;
+      }
       wizard.reset();
       wizard.hidden = true;
       pending.hidden = false;
-      status.textContent = 'Settings saved. Restart the portal to load the selected revision.';
-      waitForRestart(result.revision);
+      status.textContent = localDev
+        ? 'Waiting for the local Portal to restart…'
+        : 'Settings saved. Restart the portal to load the selected revision.';
+      waitForRestart(result?.revision);
     });
   });
 }

@@ -11,12 +11,13 @@ export interface LocalSetup {
   enrollment: { token: string; expiresAt: number };
   wizard?: {
     allowedAapUrls: string[];
+    localDev: boolean;
     appUrl: string;
     callbackUrl: string;
   };
 }
 
-function isLoopback(host: string) {
+export function isLoopback(host: string) {
   return ['127.0.0.1', '::1', '[::1]'].includes(host);
 }
 
@@ -105,6 +106,7 @@ export async function readLocalSetup(
   const baseUrl = new URL(config.getString('backend.baseUrl'));
   const listener = config.getOptionalString('backend.listen.host');
   const allowedAapUrls = settings.getOptionalStringArray('allowedAapUrls');
+  const localDev = settings.getOptionalBoolean('localDev') ?? false;
   const local =
     !!listener && isLoopback(listener) && isLoopback(baseUrl.hostname);
   if (
@@ -167,6 +169,17 @@ export async function readLocalSetup(
       config.getOptionalString('app.baseUrl') ?? baseUrl.origin,
     );
     if (
+      localDev &&
+      (!local ||
+        !isLoopback(appUrl.hostname) ||
+        allowedAapUrls?.length ||
+        process.env.NODE_ENV === 'production')
+    ) {
+      throw new Error(
+        'Supervised onboarding requires loopback Portal URLs and selects the AAP gateway in the wizard.',
+      );
+    }
+    if (
       !['https:', 'http:'].includes(appUrl.protocol) ||
       appUrl.username ||
       appUrl.password ||
@@ -179,9 +192,10 @@ export async function readLocalSetup(
     return {
       origin: baseUrl.origin,
       enrollment: { token, expiresAt: expires },
-      ...(allowedAapUrls?.length && {
+      ...((localDev || allowedAapUrls?.length) && {
         wizard: {
-          allowedAapUrls,
+          allowedAapUrls: allowedAapUrls ?? [],
+          localDev,
           appUrl: appUrl.href,
           callbackUrl:
             config.getOptionalString(

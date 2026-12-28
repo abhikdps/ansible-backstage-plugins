@@ -26,6 +26,8 @@ export interface Config {
         credentialFile?: string;
         /** Deployment-owned exact AAP base URLs allowed for live setup validation. */
         allowedAapUrls?: string[];
+        /** Let a claimed session select the AAP gateway in supervised loopback development. */
+        localDev?: boolean;
       };
     };
   };

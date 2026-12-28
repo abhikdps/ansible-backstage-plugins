@@ -3,7 +3,7 @@ import type { AapConnectionValues } from '@ansible/aap-common';
 
 type Organization = { id: number; name: string };
 
-function canonicalBase(value: string) {
+export function canonicalBase(value: string) {
   return new URL(value).href.replace(/\/+$/, '');
 }
 

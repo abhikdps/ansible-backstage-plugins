@@ -10,6 +10,7 @@
   "scripts": {
     "prepare": "husky install",
     "start": "dotenv -- bash scripts/start.sh",
+    "start:fresh": "node scripts/start-fresh.cjs",
     "build:backend": "yarn workspace backend build",
     "build:all": "backstage-cli repo build --all",
     "build": "tsc && backstage-cli repo build",

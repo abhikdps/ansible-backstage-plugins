@@ -108,7 +108,9 @@ it('keeps complete existing configuration on the normal composition', async () =
   }
 });
 
-it('validates the live AAP connection, saves only authorized organizations and resumes after restart', async () => {
+it.each([false, true])('AAP discovery and restart (local: %s)', verifyAapSetup);
+
+async function verifyAapSetup(localDev: boolean) {
   const { config, directory, token } = await fixture(true);
   const logger = mockServices.logger.mock();
   const originalKey = process.env.BACKEND_SECRET;
@@ -154,7 +156,9 @@ it('validates the live AAP connection, saves only authorized organizations and r
           ...config.ansible.portal,
           onboarding: {
             ...config.ansible.portal.onboarding,
-            allowedAapUrls: [connection.baseUrl],
+            ...(localDev
+              ? { localDev }
+              : { allowedAapUrls: [connection.baseUrl] }),
           },
         },
       },
@@ -163,22 +167,32 @@ it('validates the live AAP connection, saves only authorized organizations and r
       features: [portalAdmin, mockServices.rootConfig.factory({ data })],
     });
     const api = request(fresh.server);
-    await api.get(`${SETUP_PATH}/status`).expect(200, { state: 'setup' });
+    const localHeaders = { ...headers, Host: new URL(origin).host };
+    await api
+      .get(`${SETUP_PATH}/status`)
+      .set(localHeaders)
+      .expect(200, { state: 'setup' });
+    if (localDev) {
+      await api.get(SETUP_PATH).set('Host', 'outside.example.test').expect(403);
+    }
     await api
       .post(`${SETUP_PATH}/discover`)
-      .set(headers)
+      .set(localHeaders)
       .send(connection)
       .expect(401);
     const claim = await api
       .post(`${SETUP_PATH}/claim`)
-      .set(headers)
+      .set(localHeaders)
       .send({ token })
       .expect(200);
     const cookie = claim.headers['set-cookie'][0].split(';')[0];
     await api
       .get(SETUP_PATH)
+      .set('Host', localHeaders.Host)
       .set('Cookie', cookie)
       .expect(200)
+      .expect('Content-Type', /html/)
+      .expect(localDev ? /Save and restart/ : /Save settings for restart/)
       .expect(/Connect to AAP/)
       .expect(/Confirm the portal URL/)
       .expect(/Select AAP organizations/)
@@ -186,10 +200,17 @@ it('validates the live AAP connection, saves only authorized organizations and r
     const discover = (value: typeof candidate) =>
       api
         .post(`${SETUP_PATH}/discover`)
-        .set(headers)
+        .set(localHeaders)
         .set('Cookie', cookie)
         .send(value);
-    await discover(candidate).expect(422);
+    if (localDev) {
+      await discover({
+        ...candidate,
+        baseUrl: 'http://aap.example.test',
+      }).expect(400);
+    } else {
+      await discover(candidate).expect(422);
+    }
     expect(queries).toBe(0);
     await discover({ ...connection, token: 'invalid' }).expect(422);
     const discovered = await discover(connection).expect(200);
@@ -197,19 +218,31 @@ it('validates the live AAP connection, saves only authorized organizations and r
       { id: 1, name: 'Engineering' },
       { id: 2, name: 'Platform' },
     ]);
-    const apply = (organizations: number[]) =>
+    const apply = (organizations: number[], baseUrl = connection.baseUrl) =>
       api
         .post(`${SETUP_PATH}/apply`)
-        .set(headers)
+        .set(localHeaders)
         .set('Cookie', cookie)
-        .send({ ...connection, organizations, expectedRevision: null });
+        .send({
+          ...connection,
+          baseUrl,
+          organizations,
+          expectedRevision: null,
+        });
+    const before = queries;
+    await apply([1], `${connection.baseUrl}/different-gateway`).expect(422);
+    expect(queries).toBe(before);
     await apply([1, 99]).expect(400);
     const saved = await apply([1, 2]).expect(201);
     const revision = saved.body.revision;
     await apply([1]).expect(401);
     await api
       .get(`${SETUP_PATH}/status`)
-      .expect(200, { state: 'pending-restart' });
+      .set(localHeaders)
+      .expect(200, {
+        state: 'pending-restart',
+        ...(localDev && { revision }),
+      });
     await fresh.stop();
     fresh = undefined;
 
@@ -251,7 +284,7 @@ it('validates the live AAP connection, saves only authorized organizations and r
     if (originalKey === undefined) delete process.env.BACKEND_SECRET;
     else process.env.BACKEND_SECRET = originalKey;
   }
-});
+}
 
 it('closes setup when existing AAP configuration is partial or intent is missing', async () => {
   const onboarding = { enabled: true, freshInstall: true };
