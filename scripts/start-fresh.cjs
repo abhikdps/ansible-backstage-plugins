@@ -58,8 +58,7 @@ async function createProfile(appPort, backendPort) {
     expiresAt: new Date(Date.now() + 55 * 60_000).toISOString(),
   });
   await writeJson(path.join(directory, 'app-config.json'), {
-    // Keep optional workspace discovery out of the onboarding browser build.
-    app: { baseUrl: appUrl, packages: { include: [] } },
+    app: { baseUrl: appUrl },
     backend: {
       baseUrl: backendUrl,
       listen: { host, port: backendPort },
@@ -115,6 +114,24 @@ async function resumeProfile(location) {
     )
   ) {
     throw new Error('The profile is missing its signing or encryption key.');
+  }
+  const configFile = path.join(directory, 'app-config.json');
+  const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  const packages = config.app?.packages;
+  // Remove the exact discovery override written by the original launcher.
+  if (
+    Array.isArray(packages?.include) &&
+    packages.include.length === 0 &&
+    Object.keys(packages).length === 1
+  ) {
+    delete config.app.packages;
+    const replacement = `${configFile}.${randomBytes(6).toString('hex')}`;
+    try {
+      await writeJson(replacement, config);
+      await fs.rename(replacement, configFile);
+    } finally {
+      await fs.rm(replacement, { force: true });
+    }
   }
   return { ...profile, directory };
 }

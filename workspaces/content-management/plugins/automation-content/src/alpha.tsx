@@ -1,7 +1,7 @@
 import {
   pahRepositorySettings,
   pahSettingsEnabledKey,
-} from '@ansible/automation-content-common';
+} from '@ansible/automation-content-common/adminSettings';
 import ExtensionIcon from '@mui/icons-material/Extension';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
-import { validPahSchedule } from '@ansible/automation-content-common';
+import { validPahSchedule } from '@ansible/automation-content-common/adminSettings';
 import type { AdminSettingsEditorProps } from '@ansible/portal-extension-api/alpha';
 
 type Repository = { name: string; frequency?: number; timeout?: number };

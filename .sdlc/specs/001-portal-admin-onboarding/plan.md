@@ -212,6 +212,8 @@ For this opted-in local profile, the claimed setup session can select an HTTPS g
 
 Verified in Chrome that setup opened with AAP offline, a rejected connection left the Portal running, and saving a validated connection triggered exactly one restart into the saved revision. The Backstage OAuth callback and identity refresh succeeded with a synthetic AAP administrator. The setup regression tests rejected a gateway change at Apply without contacting that target and verified the operator-allowlisted path. An injected failure on restart stopped the launcher after one attempt. Explicit resume loaded the preserved revision. Nine Portal Admin tests and 99 bundled backend tests passed. See the [local wizard runbook](local-wizard-runbook.md) for interactive setup and the separate preconfigured upgrade check.
 
+Content Management uses the browser-safe `automation-content-common/adminSettings` entry point for its PAH contribution and editor. The full frontend build includes Content Management. The fresh launcher uses default application discovery, and resuming a profile from the previous launcher removes its generated empty discovery list while keeping the saved revision. Chrome verified that Execution Environments, Collections, and Git repositories appear in the sidebar and render after first-run setup, automatic restart, and AAP sign-in against the fixture.
+
 ## Ownership and package boundaries
 
 Paths below are relative to `workspaces/`. The `portal-admin-backend` is the only new plugin package. It exports the bundled early reader and the deployment-side projection command for stock RHDH.

@@ -43,6 +43,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./adminSettings": "./src/adminSettings.ts",
     "./permissions": "./src/permissions.ts",
     "./eeRepository": "./src/eeRepository.ts",
     "./package.json": "./package.json",
@@ -51,6 +52,9 @@
   },
   "typesVersions": {
     "*": {
+      "adminSettings": [
+        "src/adminSettings.ts"
+      ],
       "permissions": [
         "src/permissions.ts"
       ],

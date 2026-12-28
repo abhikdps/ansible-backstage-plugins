@@ -30,8 +30,9 @@ Wait for **Open portal sign-in**, then use **RH AAP**. The launcher prints the
 revision it restarts for and the Portal URL when the app is ready.
 
 Press Ctrl+C to stop the launcher and both Portal processes. To reopen the same
-profile, use the printed `yarn start:fresh --resume` command. Running
-`yarn start:fresh` again creates an empty profile. If you need different ports,
+profile, use the printed `yarn start:fresh --resume` command. Resuming an older
+profile restores Content Management discovery and keeps the saved AAP settings.
+Run `yarn start:fresh` again to create an empty profile. If you need different ports,
 pass `--app-port` and `--backend-port` and use the matching ports in the OAuth
 callback and the fixture's `PORTAL_TEST_APP_PORT` and `PORTAL_TEST_BACKEND_PORT`.
 
@@ -120,7 +121,6 @@ write(credentialFile, JSON.stringify({
 
 const jsonConfig = {
   app_baseUrl: appUrl,
-  app_packages_include: [],
   backend_baseUrl: backendUrl,
   backend_listen_host: '127.0.0.1',
   backend_listen_port: backendPort,
@@ -189,10 +189,6 @@ console.log(`AAP URL            ${aapUrl}`);
 console.log(`OAuth callback     ${backendUrl}/api/auth/rhaap/handler/frame`);
 NODE
 ```
-
-This profile sets `app.packages.include` to an empty list to skip discovery
-of the optional Content Management frontend. In this branch that package
-brings Node.js-only modules into the local browser build.
 
 ## 3. Start the Portal
 
