@@ -2,13 +2,16 @@
 import { useRef } from 'react';
 import {
   Button,
-  Checkbox,
   Flex,
   NumberField,
-  Text,
+  Select,
+  Switch,
   TextField,
 } from '@backstage/ui';
-import type { SetupSettingsForm } from '@ansible/portal-extension-common';
+import type {
+  SetupSettingField,
+  SetupSettingsForm,
+} from '@ansible/portal-extension-common';
 
 type Values = Record<string, unknown>;
 
@@ -25,6 +28,9 @@ function RepeatedFields({
   onChange,
   locked,
   limit,
+  addLabel,
+  itemLabel,
+  description,
 }: {
   title: string;
   schema: SetupSettingsForm['schema'];
@@ -32,13 +38,17 @@ function RepeatedFields({
   onChange: (rows: Values[]) => void;
   locked?: string;
   limit?: number;
+  addLabel?: string;
+  itemLabel?: string;
+  description?: string;
 }) {
   const next = useRef(rows.length);
   const keys = useRef(rows.map((_, index) => index));
   return (
-    <fieldset>
+    <fieldset className="setup-list">
       <legend>{title}</legend>
       <Flex direction="column" gap="3">
+        {description && <p className="setup-note">{description}</p>}
         {locked && <p className="setup-note">{locked}</p>}
         {rows.map((row, index) => (
           <fieldset
@@ -46,7 +56,7 @@ function RepeatedFields({
             disabled={Boolean(locked)}
           >
             <legend>
-              {title} {index + 1}
+              {itemLabel ?? 'Entry'} {index + 1}
             </legend>
             <Fields
               form={{
@@ -74,7 +84,7 @@ function RepeatedFields({
                   onChange(rows.filter((_, position) => position !== index));
                 }}
               >
-                Remove entry {index + 1}
+                Remove {itemLabel?.toLowerCase() ?? 'entry'} {index + 1}
               </Button>
             )}
           </fieldset>
@@ -87,7 +97,7 @@ function RepeatedFields({
               onChange([...rows, {}]);
             }}
           >
-            Add {title === 'Repositories' ? 'repository' : 'entry'}
+            {addLabel ?? 'Add entry'}
           </Button>
         )}
       </Flex>
@@ -97,9 +107,11 @@ function RepeatedFields({
 
 export function Fields({ form, values, onChange }: FieldsProps) {
   return (
-    <Flex direction="column" gap="3">
+    <Flex direction="column" gap="4">
       {Object.entries(form.schema.properties).map(([name, field]) => {
-        const value = values[name] ?? form.values[name];
+        const value = Object.hasOwn(values, name)
+          ? values[name]
+          : form.values[name];
         const locked = form.locked[name];
         const required = form.schema.required?.includes(name);
         const secret = form.secretFields?.includes(name);
@@ -112,6 +124,9 @@ export function Fields({ form, values, onChange }: FieldsProps) {
               rows={Array.isArray(value) ? value : []}
               locked={locked}
               limit={field.maxItems}
+              addLabel={field.addLabel}
+              itemLabel={field.itemLabel}
+              description={field.description}
               onChange={rows => onChange(name, rows)}
             />
           );
@@ -124,7 +139,10 @@ export function Fields({ form, values, onChange }: FieldsProps) {
             !secret &&
             (typeof value === 'string' || typeof value === 'number')
           ) {
-            display = `${value} · ${locked}`;
+            const label = field.options?.find(
+              option => option.value === value,
+            )?.label;
+            display = `${label ?? value} · ${locked}`;
           }
           return (
             <div key={name}>
@@ -135,13 +153,12 @@ export function Fields({ form, values, onChange }: FieldsProps) {
         }
         if (field.type === 'boolean') {
           return (
-            <Checkbox
+            <Switch
               key={name}
+              label={field.title}
               isSelected={value === true}
               onChange={next => onChange(name, next)}
-            >
-              {field.title}
-            </Checkbox>
+            />
           );
         }
         if (field.type === 'integer') {
@@ -149,6 +166,7 @@ export function Fields({ form, values, onChange }: FieldsProps) {
             <NumberField
               key={name}
               label={field.title}
+              description={field.description}
               minValue={field.minimum}
               maxValue={field.maximum}
               isRequired={required}
@@ -170,10 +188,27 @@ export function Fields({ form, values, onChange }: FieldsProps) {
             />
           );
         }
+        if (field.options) {
+          return (
+            <Select
+              key={name}
+              label={field.title}
+              description={field.description}
+              options={field.options.map(({ value: id, label }) => ({
+                id,
+                label,
+              }))}
+              isRequired={required}
+              selectedKey={typeof value === 'string' ? value : null}
+              onSelectionChange={next => onChange(name, next ?? undefined)}
+            />
+          );
+        }
         return (
           <TextField
             key={name}
             label={field.title}
+            description={field.description}
             type={field.format === 'uri' ? 'url' : 'text'}
             isRequired={required}
             value={typeof value === 'string' ? value : ''}
@@ -185,50 +220,53 @@ export function Fields({ form, values, onChange }: FieldsProps) {
   );
 }
 
-export function ReviewFields({ form, values }: Omit<FieldsProps, 'onChange'>) {
-  const submitted = Object.keys(values).length > 0;
+function reviewValue(field: SetupSettingField, value: unknown): string {
+  if (field.type === 'array' && Array.isArray(value)) {
+    return value.length
+      ? value
+          .map((row: Values) =>
+            Object.entries(field.items.properties)
+              .filter(([key]) => row[key] !== undefined)
+              .map(
+                ([key, item]) =>
+                  `${item.title}: ${reviewValue(item, row[key])}`,
+              )
+              .join(', '),
+          )
+          .join(' · ')
+      : 'None';
+  }
+  if (typeof value === 'boolean') return value ? 'On' : 'Off';
+  if (field.type !== 'array') {
+    const option = field.options?.find(choice => choice.value === value);
+    if (option) return option.label;
+  }
+  return String(value);
+}
+
+export function ReviewFields({
+  form,
+  values,
+  showTitle = true,
+}: Omit<FieldsProps, 'onChange'> & { showTitle?: boolean }) {
   return (
     <section>
-      <h3>{form.title}</h3>
-      {!submitted && <Text>Use the current configuration.</Text>}
-      {submitted && (
-        <dl className="setup-review">
-          {Object.entries(form.schema.properties).flatMap(([name, field]) => {
-            const value = values[name] ?? form.values[name];
-            if (value === undefined) return [];
-            let summary: string;
-            if (form.secretFields?.includes(name)) {
-              summary = 'Provided';
-            } else if (Array.isArray(value) && field.type === 'array') {
-              summary = value.length
-                ? value
-                    .map((row: Values) => {
-                      const details = Object.entries(field.items.properties)
-                        .filter(
-                          ([key]) =>
-                            typeof row[key] === 'number' ||
-                            typeof row[key] === 'string',
-                        )
-                        .map(([key, item]) => `${item.title}: ${row[key]}`);
-                      return details.join(', ');
-                    })
-                    .join(' · ')
-                : 'None';
-            } else if (typeof value === 'boolean') {
-              summary = value ? 'On' : 'Off';
-            } else {
-              summary = String(value);
-            }
-            return [
-              <dt key={`${name}-label`}>{field.title}</dt>,
-              <dd key={name}>
-                {summary}
-                {form.locked[name] && ` · ${form.locked[name]}`}
-              </dd>,
-            ];
-          })}
-        </dl>
-      )}
+      {showTitle && <h3>{form.title}</h3>}
+      <dl className="setup-review">
+        {Object.entries(form.schema.properties).flatMap(([name, field]) => {
+          const value = values[name] ?? form.values[name];
+          if (value === undefined) return [];
+          return [
+            <dt key={`${name}-label`}>{field.title}</dt>,
+            <dd key={name}>
+              {form.secretFields?.includes(name)
+                ? 'Provided'
+                : reviewValue(field, value)}
+              {form.locked[name] && ` · ${form.locked[name]}`}
+            </dd>,
+          ];
+        })}
+      </dl>
     </section>
   );
 }

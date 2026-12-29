@@ -2,6 +2,7 @@ import type {
   SettingsContribution,
   SetupSettingsSection,
 } from '@ansible/portal-extension-common';
+import { setupScheduleFields } from '@ansible/portal-extension-common';
 
 const connectionFields = {
   baseUrl: { type: 'string', title: 'AAP URL', format: 'uri' },
@@ -41,6 +42,55 @@ export const aapSetupSettings: SetupSettingsSection = {
       oauthCheckSSL: {
         type: 'boolean',
         title: 'Verify AAP OAuth token endpoint certificates',
+      },
+    },
+  },
+};
+
+export const aapIdentitySetupSettings: SetupSettingsSection = {
+  id: 'ansible.aap-identity-sync',
+  title: 'AAP identity synchronization',
+  category: 'AAP synchronization',
+  schema: {
+    type: 'object',
+    properties: {
+      enabled: {
+        type: 'boolean',
+        title: 'Sync organizations, users, and teams',
+      },
+      ...setupScheduleFields('Identity sync'),
+    },
+  },
+};
+
+export const aapTemplatesSetupSettings: SetupSettingsSection = {
+  id: 'ansible.aap-template-sync',
+  title: 'AAP job-template synchronization',
+  category: 'AAP synchronization',
+  schema: {
+    type: 'object',
+    properties: {
+      enabled: { type: 'boolean', title: 'Sync job templates' },
+      ...setupScheduleFields('Job-template sync'),
+      labels: {
+        type: 'string',
+        title: 'Include labels',
+        description:
+          'Separate labels with commas. Leave empty to include all labels.',
+      },
+      excludeLabels: {
+        type: 'string',
+        title: 'Exclude labels',
+        description: 'Separate labels with commas.',
+      },
+      surveyEnabled: {
+        type: 'string',
+        title: 'Survey filter',
+        options: [
+          { value: 'all', label: 'All job templates' },
+          { value: 'with', label: 'With a survey' },
+          { value: 'without', label: 'Without a survey' },
+        ],
       },
     },
   },

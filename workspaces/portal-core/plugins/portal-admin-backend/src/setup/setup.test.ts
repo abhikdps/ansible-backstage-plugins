@@ -18,6 +18,11 @@ import {
   createServiceFactory,
 } from '@backstage/backend-plugin-api';
 import { generateTlsTestFixtures } from '@ansible/automation-content-common/testing-tls';
+import { readAapApiEntityConfigs } from '@ansible/backstage-plugin-catalog-backend-module-aap';
+import {
+  CATALOG_PROVIDERS_AAP,
+  runWithCatalogProvidersConfigRoot as runWithAapRoot,
+} from '@ansible/backstage-plugin-catalog-backend-module-aap/catalogConfiguration';
 import { readPahProviderConfigs } from '@ansible/backstage-plugin-catalog-backend-module-content';
 import {
   CATALOG_PROVIDERS_CONTENT,
@@ -34,6 +39,7 @@ import {
   withSettingsDatabase,
 } from '../settings/bootstrap';
 import { encryptSettings } from '../settings/crypto';
+import { settingsOwners } from '../settings/owners';
 import {
   readSelection,
   recoverSettings,
@@ -180,16 +186,76 @@ async function verifyAapSetup(localDev: boolean) {
       },
     };
     const contributions = {
+      'ansible.aap-identity-sync': {
+        enabled: true,
+        frequency: 55,
+        timeout: 11,
+      },
+      'ansible.aap-template-sync': {
+        enabled: true,
+        frequency: 45,
+        timeout: 10,
+        labels: 'self-service, launch',
+        excludeLabels: 'internal',
+        surveyEnabled: 'without',
+      },
       'automation-content.pah-repository': {
         enabled: true,
-        repositories: [{ name: 'validated', frequency: 60, timeout: 15 }],
+        frequency: 60,
+        timeout: 15,
+        repositories: [{ name: 'validated' }],
+      },
+      'automation-content.git-discovery': {
+        enabled: true,
+        frequency: 90,
+        timeout: 15,
+        sources: [
+          {
+            connection: 'github:git.example.test',
+            name: 'automation',
+            branches: 'main, release',
+            galaxyFilePaths: 'collections/galaxy.yml',
+            frequency: 30,
+            timeout: 5,
+          },
+        ],
+      },
+      'automation-content.oci-discovery': {
+        owner: 'group:default/automation',
+        registries: [
+          {
+            registry: 'internal',
+            repositories: 'ansible/ee',
+            frequency: 70,
+            timeout: 9,
+            repositoryTags: [
+              { repository: 'ansible/ee', tags: 'ansible, stable' },
+            ],
+          },
+        ],
       },
       [owner.id]: { enabled: true },
     };
     const data = {
       ...config,
       ...(localDev && {
-        catalog: { providers: { content: { development: {} } } },
+        integrations: {
+          github: [{ host: 'git.example.test', token: 'fixture-scm-token' }],
+        },
+        catalog: {
+          providers: {
+            content: { development: {} },
+            automationContent: {
+              approvedRegistries: [
+                {
+                  name: 'internal',
+                  url: 'https://registry.example.test',
+                  auth: { type: 'bearer', token: 'fixture-registry-token' },
+                },
+              ],
+            },
+          },
+        },
       }),
       ansible: {
         portal: {
@@ -243,6 +309,19 @@ async function verifyAapSetup(localDev: boolean) {
       .expect('Content-Type', /html/);
     if (localDev) {
       expect(page.text).toContain('id="portal-setup"');
+      const nonce = page.text.match(
+        /property="csp-nonce" nonce="([^"]+)"/,
+      )?.[1];
+      expect(nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+      expect(page.headers['content-security-policy']).toContain(
+        `style-src 'self' 'nonce-${nonce}'`,
+      );
+      expect(page.headers['content-security-policy']).toContain(
+        "script-src 'self'",
+      );
+      expect(page.headers['content-security-policy']).not.toContain(
+        'unsafe-inline',
+      );
       const catalog = await api
         .get(`${SETUP_PATH}/contributions`)
         .set(localHeaders)
@@ -252,9 +331,16 @@ async function verifyAapSetup(localDev: boolean) {
         catalog.body.sections.map((section: { id: string }) => section.id),
       ).toEqual([
         'ansible.aap-connection',
+        'ansible.aap-identity-sync',
+        'ansible.aap-template-sync',
         'automation-content.pah-repository',
+        'automation-content.git-discovery',
+        'automation-content.oci-discovery',
         owner.id,
       ]);
+      expect(catalog.text).not.toMatch(
+        /fixture-(scm|registry)-token|registry\.example\.test/,
+      );
       expect(catalog.body.sections[0].values).toEqual({
         checkSSL: true,
         oauthCheckSSL: true,
@@ -271,6 +357,38 @@ async function verifyAapSetup(localDev: boolean) {
         .set(localHeaders)
         .set('Cookie', cookie)
         .send({ contributions: { 'unregistered.settings': { enabled: true } } })
+        .expect(400);
+      await api
+        .post(`${SETUP_PATH}/review`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .send({
+          contributions: {
+            'automation-content.git-discovery': {
+              sources: [
+                { connection: 'github:other.example.test', name: 'automation' },
+              ],
+            },
+          },
+        })
+        .expect(400);
+      await api
+        .post(`${SETUP_PATH}/review`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .send({
+          contributions: {
+            'automation-content.oci-discovery': {
+              registries: [
+                {
+                  registry: 'internal',
+                  url: 'https://other.example.test',
+                  repositories: 'ansible/ee',
+                },
+              ],
+            },
+          },
+        })
         .expect(400);
       await api
         .post(`${SETUP_PATH}/review`)
@@ -374,6 +492,70 @@ async function verifyAapSetup(localDev: boolean) {
           }),
         }),
       ]);
+      const [identitySync, templateSync] = runWithAapRoot(
+        CATALOG_PROVIDERS_AAP,
+        () => [
+          readAapApiEntityConfigs(boot.config, 'orgsUsersTeams'),
+          readAapApiEntityConfigs(boot.config, 'jobTemplates'),
+        ],
+      );
+      expect(identitySync).toEqual([
+        expect.objectContaining({
+          organizations: ['engineering', 'platform'],
+          schedule: expect.objectContaining({
+            frequency: { minutes: 55 },
+            timeout: { minutes: 11 },
+          }),
+        }),
+      ]);
+      expect(templateSync).toEqual([
+        expect.objectContaining({
+          jobTemplateLabels: ['self-service', 'launch'],
+          jobTemplateExcludeLabels: ['internal'],
+          surveyEnabled: false,
+          schedule: expect.objectContaining({
+            frequency: { minutes: 45 },
+            timeout: { minutes: 10 },
+          }),
+        }),
+      ]);
+      const git = boot.config.getConfig(
+        'catalog.providers.content.development.sync.ansibleGitContents',
+      );
+      expect(git.getConfigArray('providers.github')[0].get()).toEqual({
+        host: 'git.example.test',
+        name: 'git.example.test',
+        orgs: [
+          {
+            name: 'automation',
+            branches: ['main', 'release'],
+            galaxyFilePaths: ['collections/galaxy.yml'],
+            schedule: { frequency: { minutes: 30 }, timeout: { minutes: 5 } },
+          },
+        ],
+      });
+      expect(git.get('schedule')).toEqual({
+        frequency: { minutes: 90 },
+        timeout: { minutes: 15 },
+      });
+      expect(
+        boot.config
+          .getConfigArray('catalog.providers.automationContent.registries')[0]
+          .get(),
+      ).toEqual({
+        name: 'internal',
+        url: 'https://registry.example.test',
+        auth: { type: 'bearer', token: 'fixture-registry-token' },
+        repositories: ['ansible/ee'],
+        schedule: {
+          frequency: { minutes: 70 },
+          timeout: { minutes: 9 },
+          initialDelay: { seconds: 45 },
+        },
+        repositoryTags: [
+          { repository: 'ansible/ee', tags: ['ansible', 'stable'] },
+        ],
+      });
     }
     const observed = jest.fn();
     const fixturePlugin = createBackendPlugin({
@@ -445,8 +627,13 @@ it('enforces operator locks on setup TLS and PAH values and ignores disabled own
     'development',
     true,
   );
-  const [aap, pah] = forms.sections;
-  expect(forms.sections).toHaveLength(2);
+  const aap = forms.sections.find(
+    form => form.id === 'ansible.aap-connection',
+  )!;
+  const pah = forms.sections.find(
+    form => form.id === 'automation-content.pah-repository',
+  )!;
+  expect(forms.sections.map(form => form.id)).not.toContain('fixture.settings');
   expect(aap.values).toEqual({ checkSSL: true, oauthCheckSSL: false });
   expect(aap.locked).toEqual({
     checkSSL: expect.any(String),
@@ -470,6 +657,97 @@ it('enforces operator locks on setup TLS and PAH values and ignores disabled own
       [pah.id]: { repositories: [{ name: 'new', frequency: 60, timeout: 10 }] },
     }),
   ).toThrow('Check the editable fields');
+});
+
+it('preserves file-owned schedules and source lists when applying a prior wizard revision', () => {
+  const schedule = { frequency: { cron: '0 * * * *' }, timeout: 'PT5M' };
+  const data = {
+    catalog: {
+      providers: {
+        aap: {
+          development: { sync: { orgsUsersTeams: { schedule } } },
+        },
+        content: {
+          development: {
+            sync: {
+              ansibleGitContents: {
+                enabled: false,
+                providers: { github: [], gitlab: [] },
+              },
+            },
+          },
+        },
+        automationContent: { registries: [] },
+        rhaap: { development: { sync: { jobTemplates: { enabled: false } } } },
+      },
+    },
+  };
+  const owners = settingsOwners(
+    [{ context: 'operator.yaml', data }],
+    'development',
+  );
+  const forms = setupForms(new ConfigReader(data), 'development', true);
+  const identity = forms.sections.find(
+    form => form.id === 'ansible.aap-identity-sync',
+  )!;
+  expect(identity.locked).toMatchObject({
+    frequency: expect.any(String),
+    timeout: expect.any(String),
+  });
+  expect(() =>
+    forms.validateDraft({ [identity.id]: { frequency: 30 } }),
+  ).toThrow('Check the editable fields');
+
+  const effective = owners.effective({
+    version: 2,
+    aap: candidate,
+    identity: { orgs: ['engineering'], multiOrgEnabled: false },
+    setupContributions: {
+      'ansible.aap-identity-sync': {
+        version: 1,
+        values: { enabled: true, frequency: 30, timeout: 5 },
+      },
+      'ansible.aap-template-sync': {
+        version: 1,
+        values: { enabled: true, labels: 'self-service' },
+      },
+      'automation-content.git-discovery': {
+        version: 1,
+        values: {
+          enabled: true,
+          sources: [{ name: 'old', connection: 'github:old.example.test' }],
+        },
+      },
+      'automation-content.oci-discovery': {
+        version: 1,
+        values: {
+          registries: [{ registry: 'old', repositories: 'ansible/ee' }],
+        },
+      },
+    },
+  });
+  const aap = effective.getConfig('catalog.providers.aap.development');
+  const content = effective.getConfig('catalog.providers.content.development');
+  expect(aap.get('sync.orgsUsersTeams.schedule')).toEqual(schedule);
+  expect(aap.getStringArray('sync.jobTemplates.labels')).toEqual([
+    'self-service',
+  ]);
+  expect(
+    effective.getBoolean(
+      'catalog.providers.rhaap.development.sync.jobTemplates.enabled',
+    ),
+  ).toBe(false);
+  expect(
+    effective.getOptional('catalog.providers.rhaap.development.orgs'),
+  ).toBeUndefined();
+  expect(content.get('sync.ansibleGitContents.providers')).toEqual({
+    github: [],
+    gitlab: [],
+  });
+  expect(content.getBoolean('sync.ansibleGitContents.enabled')).toBe(false);
+  expect(
+    effective.getConfigArray('catalog.providers.automationContent.registries'),
+  ).toHaveLength(0);
 });
 
 it('closes setup when existing AAP configuration is partial or intent is missing', async () => {

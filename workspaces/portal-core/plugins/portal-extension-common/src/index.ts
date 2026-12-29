@@ -68,3 +68,4 @@ export type {
   SetupSettingsSchema,
   SetupSettingsSection,
 } from './setupSettings';
+export { setupScheduleFields } from './setupSettings';

@@ -49,7 +49,8 @@ async function profileAuthDatabase(directory) {
   return { connection: { directory, filename } };
 }
 
-async function createProfile(appPort, backendPort) {
+async function createProfile(appPort, backendPort, baseConfig) {
+  if (baseConfig) await fs.access(baseConfig);
   const directory = await fs.mkdtemp(path.join(tmpdir(), 'portal-fresh-'));
   const appUrl = `http://${host}:${appPort}`;
   const backendUrl = `http://${host}:${backendPort}`;
@@ -58,6 +59,7 @@ async function createProfile(appPort, backendPort) {
   const profile = {
     appPort,
     backendPort,
+    ...(baseConfig && { baseConfig }),
     backendSecret: randomBytes(32).toString('base64'),
     signingKey: randomBytes(32).toString('base64'),
   };
@@ -205,7 +207,7 @@ function startPortal(profile) {
 
 function profileConfigs(profile) {
   return [
-    path.join(repo, 'app-config.yaml'),
+    profile.baseConfig ?? path.join(repo, 'app-config.yaml'),
     path.join(profile.directory, 'app-config.json'),
   ];
 }
@@ -444,6 +446,7 @@ async function main() {
     options: {
       'app-port': { type: 'string' },
       'backend-port': { type: 'string' },
+      'base-config': { type: 'string' },
       resume: { type: 'string' },
       'restore-aap-sign-in': { type: 'boolean' },
       help: { type: 'boolean' },
@@ -451,12 +454,15 @@ async function main() {
   });
   if (values.help) {
     console.log(
-      'yarn start:fresh [--app-port PORT] [--backend-port PORT]\nyarn start:fresh --resume PROFILE_DIRECTORY [--restore-aap-sign-in]',
+      'yarn start:fresh [--app-port PORT] [--backend-port PORT] [--base-config FILE]\nyarn start:fresh --resume PROFILE_DIRECTORY [--restore-aap-sign-in]',
     );
     return;
   }
   if (values.resume && (values['app-port'] || values['backend-port'])) {
     throw new Error('A resumed profile uses its original ports.');
+  }
+  if (values.resume && values['base-config']) {
+    throw new Error('A resumed profile uses its original base configuration.');
   }
   if (values['restore-aap-sign-in'] && !values.resume) {
     throw new Error(
@@ -469,6 +475,7 @@ async function main() {
     : await createProfile(
         parsePort(values['app-port'], 3000),
         parsePort(values['backend-port'], 7007),
+        values['base-config'] ? path.resolve(values['base-config']) : undefined,
       );
   console.log(`Local profile: ${profile.directory}`);
   try {

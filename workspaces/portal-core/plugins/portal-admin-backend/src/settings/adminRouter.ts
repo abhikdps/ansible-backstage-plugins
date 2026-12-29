@@ -32,6 +32,7 @@ import {
 } from '../setup/discovery';
 import { settingsKey } from './crypto';
 import { settingsOwners } from './owners';
+import { getScheduleMinutes } from './providerSetup';
 import {
   readRevision,
   readLocalRestart,
@@ -93,10 +94,22 @@ export function mountAdminSettings(options: {
           .getOptionalConfigArray(owners.repositoriesPath)
           ?.map(repository => ({
             name: repository.getString('name'),
-            frequency: repository.getOptionalNumber(
-              'schedule.frequency.minutes',
-            ),
-            timeout: repository.getOptionalNumber('schedule.timeout.minutes'),
+            frequency:
+              getScheduleMinutes(repository, 'schedule.frequency') ??
+              (!repository.has('schedule')
+                ? getScheduleMinutes(
+                    config,
+                    `${owners.pahSchedulePath}.frequency`,
+                  )
+                : undefined),
+            timeout:
+              getScheduleMinutes(repository, 'schedule.timeout') ??
+              (!repository.has('schedule')
+                ? getScheduleMinutes(
+                    config,
+                    `${owners.pahSchedulePath}.timeout`,
+                  )
+                : undefined),
           })) ?? [];
       fields.repositories = owners.field([owners.repositoriesPath]);
     }

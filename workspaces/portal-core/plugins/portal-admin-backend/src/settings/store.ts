@@ -11,8 +11,9 @@ export type SettingsDocument = {
   version: 2;
   aap: AapSettings;
   identity?: { orgs: string[]; multiOrgEnabled: boolean };
-  pah?: PahScheduleEdit[];
+  pah?: (PahScheduleEdit | { name: string })[];
   pahSyncEnabled?: boolean;
+  pahDefaultSchedule?: Omit<PahScheduleEdit, 'name'>;
   setupContributions?: Record<
     string,
     { version: number; values: Record<string, unknown> }
@@ -158,7 +159,7 @@ export async function saveSetupRevision(
   identity?: SettingsDocument['identity'],
   contributions?: Pick<
     SettingsDocument,
-    'pah' | 'pahSyncEnabled' | 'setupContributions'
+    'pah' | 'pahSyncEnabled' | 'pahDefaultSchedule' | 'setupContributions'
   >,
 ) {
   const id = randomUUID();

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   coreServices,
   createBackendPlugin,
@@ -46,6 +47,11 @@ function getSession(request: Request) {
   return /^[\w-]{43}$/.test(value) ? value : '';
 }
 
+function setupContentPolicy(styleNonce?: string) {
+  const style = styleNonce ? `'self' 'nonce-${styleNonce}'` : "'self'";
+  return `default-src 'none'; script-src 'self'; style-src ${style}; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
 function reply(
   request: Request,
   response: Response,
@@ -64,7 +70,16 @@ function reply(
       ...(settings?.revision && { revision: settings.revision }),
     });
   } else {
-    response.type('html').send(setupPage(active, message, settings));
+    // React Aria reads the document nonce for its interaction styles.
+    const styleNonce =
+      settings?.enabled && settings.wizard?.localDev
+        ? randomBytes(16).toString('base64')
+        : undefined;
+    if (styleNonce)
+      response.set('Content-Security-Policy', setupContentPolicy(styleNonce));
+    response
+      .type('html')
+      .send(setupPage(active, message, settings, styleNonce));
   }
 }
 
@@ -161,8 +176,7 @@ export function createSetupPlugin(setup: LocalSetup) {
               // a referrer when the operator leaves the setup origin.
               'Referrer-Policy': 'same-origin',
               'X-Frame-Options': 'DENY',
-              'Content-Security-Policy':
-                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+              'Content-Security-Policy': setupContentPolicy(),
             });
             if (
               (wizard?.localDev && request.get('host') !== expectedHost) ||

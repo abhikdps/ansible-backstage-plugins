@@ -100,3 +100,7 @@ export {
   validPahSchedule,
 } from './adminSettings';
 export type { PahScheduleEdit } from './adminSettings';
+export {
+  gitDiscoverySetupSettings,
+  ociDiscoverySetupSettings,
+} from './setupSettings';

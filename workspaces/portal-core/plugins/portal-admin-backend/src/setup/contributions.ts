@@ -5,10 +5,7 @@ import {
   aapTlsPaths,
   type AapSetupConnection,
 } from '@ansible/aap-common';
-import {
-  pahSetupSettings,
-  validPahSchedule,
-} from '@ansible/automation-content-common';
+import { pahSetupSettings } from '@ansible/automation-content-common';
 import type {
   SetupSettingField,
   SetupSettingsForm,
@@ -17,8 +14,16 @@ import type {
 import { settingsOwners } from '../settings/owners';
 import { readSetupManifests } from '../settings/setupManifests';
 import type { SettingsDocument } from '../settings/store';
+import {
+  defaultSchedule,
+  hasScheduleEdit,
+  InvalidSetupSettings,
+  operatorLock,
+  resolveSetupSchedule,
+  scheduleValues,
+} from '../settings/providerSetup';
 
-export class InvalidSetupSettings extends Error {}
+export { InvalidSetupSettings } from '../settings/providerSetup';
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -43,6 +48,8 @@ function isValid(field: SetupSettingField, value: unknown): boolean {
         typeof value === 'string' &&
         value.length >= (field.minLength ?? 0) &&
         value.length <= (field.maxLength ?? 2048) &&
+        (!field.options ||
+          field.options.some(option => option.value === value)) &&
         (!field.pattern || new RegExp(field.pattern).test(value))
       );
     case 'array':
@@ -70,8 +77,6 @@ function matchesSchema(
     )
   );
 }
-
-const operatorLock = 'Set by deployment configuration';
 
 export function setupForms(
   config: Config,
@@ -111,6 +116,12 @@ export function setupForms(
   };
   const operatorEnabled = config.getOptionalBoolean(owners.pahEnabledPath);
   pah.values.enabled = operatorEnabled ?? false;
+  const schedulePath = owners.pahSchedulePath;
+  Object.assign(pah.values, scheduleValues(config, schedulePath));
+  if (owners.field([schedulePath]).locked) {
+    pah.locked.frequency = operatorLock;
+    pah.locked.timeout = operatorLock;
+  }
   if (owners.field([owners.pahEnabledPath]).locked) {
     pah.locked.enabled = operatorLock;
   }
@@ -120,13 +131,19 @@ export function setupForms(
   pah.values.repositories =
     config.getOptionalConfigArray(owners.repositoriesPath)?.map(repo => ({
       name: repo.getString('name'),
-      frequency: repo.getOptionalNumber('schedule.frequency.minutes'),
-      timeout: repo.getOptionalNumber('schedule.timeout.minutes'),
+      ...(repo.has('schedule') && scheduleValues(repo, 'schedule')),
     })) ?? [];
 
+  const bindings = new Map(
+    owners.providerBindings().map(binding => [binding.form.id, binding]),
+  );
   const manifests = readSetupManifests(config);
   const otherForms = Array.from(manifests.values(), manifest => {
-    if (manifest.id === aap.id || manifest.id === pah.id) {
+    if (
+      manifest.id === aap.id ||
+      manifest.id === pah.id ||
+      bindings.has(manifest.id)
+    ) {
       throw new Error('Duplicate Portal setup section.');
     }
     const deployed = asRecord(
@@ -148,7 +165,14 @@ export function setupForms(
     const { id, title, category, schema, secretFields } = manifest;
     return { id, title, category, schema, secretFields, values, locked };
   });
-  const sections = [aap, ...(owners.pahEnabled ? [pah] : []), ...otherForms];
+  const forms = [...bindings.values()].map(binding => binding.form);
+  const sections = [
+    aap,
+    ...forms.slice(0, 2),
+    ...(owners.pahEnabled ? [pah] : []),
+    ...forms.slice(2),
+    ...otherForms,
+  ];
 
   function resolveConnection(
     connection: Omit<AapSetupConnection, 'checkSSL' | 'oauthCheckSSL'>,
@@ -175,7 +199,7 @@ export function setupForms(
     const draft = input === undefined ? {} : asRecord(input);
     const changes: Pick<
       SettingsDocument,
-      'pah' | 'pahSyncEnabled' | 'setupContributions'
+      'pah' | 'pahSyncEnabled' | 'pahDefaultSchedule' | 'setupContributions'
     > = {};
     for (const [id, submitted] of Object.entries(draft)) {
       const section = sections.find(
@@ -196,19 +220,44 @@ export function setupForms(
         );
       }
       if (id === pah.id) {
-        const repositories = values.repositories;
+        const repositories = values.repositories as
+          | Record<string, unknown>[]
+          | undefined;
+        const hasOperatorSchedule = config.has(schedulePath);
+        const defaultPahSchedule = resolveSetupSchedule(
+          values,
+          defaultSchedule,
+        );
+        if (hasScheduleEdit(values))
+          changes.pahDefaultSchedule = defaultPahSchedule;
         if (repositories !== undefined) {
           if (
-            !Array.isArray(repositories) ||
-            !repositories.every(validPahSchedule) ||
+            !repositories.every(
+              repo =>
+                typeof repo.name === 'string' &&
+                /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(repo.name),
+            ) ||
             new Set(repositories.map(repo => repo.name)).size !==
               repositories.length
           ) {
-            throw new InvalidSetupSettings(
-              'Use unique PAH repository names and a timeout no greater than the sync interval.',
-            );
+            throw new InvalidSetupSettings('Use unique PAH repository names.');
           }
-          changes.pah = repositories;
+          changes.pah = repositories.map(repo => {
+            const name = String(repo.name);
+            if (!hasScheduleEdit(repo)) return { name };
+            if (repo.frequency === undefined || repo.timeout === undefined) {
+              throw new InvalidSetupSettings(
+                'Enter both fields for a PAH repository schedule override.',
+              );
+            }
+            return { name, ...resolveSetupSchedule(repo, defaultPahSchedule) };
+          });
+          if (
+            !hasOperatorSchedule &&
+            changes.pah.some(repo => !('frequency' in repo))
+          ) {
+            changes.pahDefaultSchedule = defaultPahSchedule;
+          }
         }
         if (typeof values.enabled === 'boolean')
           changes.pahSyncEnabled = values.enabled;
@@ -222,9 +271,10 @@ export function setupForms(
           );
         }
       } else {
-        const manifest = manifests.get(id)!;
+        const binding = bindings.get(id);
+        binding?.project(values);
         (changes.setupContributions ??= {})[id] = {
-          version: manifest.version,
+          version: binding ? 1 : manifests.get(id)!.version,
           values,
         };
       }

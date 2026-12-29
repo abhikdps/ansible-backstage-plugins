@@ -1,4 +1,4 @@
-# Test the Phase 5 wizard locally
+# Test Portal onboarding locally
 
 ## Fresh setup with automatic restart
 
@@ -25,18 +25,16 @@ With default ports, use `http://127.0.0.1:17077` and the credentials in the
 node .sdlc/specs/001-portal-admin-onboarding/fixtures/aap.cjs
 ```
 
-Confirm the callback, select organizations, and choose **Continue to plugin
-settings**. This local slice shows the AAP connection and the enabled PAH
-settings. The wizard lists the two certificate checks separately. The generated
-profile sets both to verified TLS, with the values shown as deployment-owned.
-Use the private CA bundle for an AAP gateway with a private certificate.
+Open **OAuth callback and TLS** to check the callback and see the two certificate
+checks. The generated profile sets both to verified TLS. Use a private CA bundle
+for an AAP gateway with a private certificate.
 
-Enable the PAH contribution with `ansible.portal.settings.pah.enabled: true`
-before boot. To add or remove draft repositories from the wizard, leave
-`pahCollections.repositories` unset in operator configuration. File-provided
-lists, including the examples in the bundled `app-config.yaml`, display as
-read-only. The `pahCollections.enabled` operator setting can also lock the sync
-toggle. Review the draft and select **Save and restart**.
+After checking the connection, select organizations and choose **Continue to
+plugin settings**. Expand the relevant settings to configure AAP identity sync,
+AAP job-template sync, PAH collections if enabled, Git discovery, and OCI registry
+discovery. Each AAP sync has its own interval and timeout. PAH and Git support a
+default schedule and source overrides. OCI scheduling applies per registry.
+Review the draft and select **Save and restart**.
 Wait for **Open portal sign-in**, then select **Sign in with AAP**. The same tab
 opens AAP and returns to the Portal. Sign in as an AAP administrator and select
 **Complete setup** after returning. The launcher prints the revision it restarts
@@ -50,6 +48,51 @@ Portal URL and complete it there.
 Run `yarn start:fresh` again to create an empty profile. If you need different ports,
 pass `--app-port` and `--backend-port` and use the matching ports in the OAuth
 callback and the fixture's `PORTAL_TEST_APP_PORT` and `PORTAL_TEST_BACKEND_PORT`.
+
+### Delegate plugin settings to the wizard
+
+The bundled base config includes example provider declarations that the wizard
+shows as deployment-owned. To try editable settings, copy the base config and
+use it for a new local profile. The launcher remembers this path when resuming
+the profile.
+
+```bash
+cp app-config.yaml app-config.wizard.yaml
+# Edit app-config.wizard.yaml as described below.
+yarn start:fresh --base-config ./app-config.wizard.yaml
+```
+
+- Remove the specific AAP `orgsUsersTeams` or `jobTemplates` settings you want to
+  configure under `catalog.providers.rhaap.development.sync`. If a split
+  `catalog.providers.aap` root exists, use that root.
+- For PAH, set `ansible.portal.settings.pah.enabled: true` and remove the
+  `pahCollections.repositories` list from the active content root to let the
+  wizard own it. Remove its `enabled` or `schedule` values if you also want to
+  delegate those controls.
+- For Git, keep the deployment's `integrations.github` and `integrations.gitlab`
+  connections. Unset `sync.ansibleGitContents.providers` to let the wizard
+  choose sources from those connections. Unset `enabled` and `schedule` to
+  delegate the toggle and default schedule. For both Git and PAH, prefer
+  `catalog.providers.content` when that root is present.
+- For OCI, add approved connections as shown below. Leave `registries` unset
+  to delegate the active list to setup. Keep credentials and certificate trust
+  with the deployment. A configured `registries` list, including an empty list,
+  takes precedence over the wizard.
+
+```yaml
+catalog:
+  providers:
+    automationContent:
+      approvedRegistries:
+        - name: internal-quay
+          url: https://quay.example.com
+          auth:
+            type: bearer
+            token: ${PORTAL_OCI_TEST_TOKEN}
+```
+
+Keep the alternate config and any credentials out of Git. Supply credentials
+through deployment configuration or environment variables.
 
 To test logout with a real gateway, select **Sign out** from the Portal’s
 profile menu, then **Confirm Logout** on AAP. The Portal clears its session

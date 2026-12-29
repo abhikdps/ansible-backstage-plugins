@@ -85,6 +85,7 @@ export function setupPage(
   active: boolean,
   message?: string,
   settings?: SetupPageSettings,
+  styleNonce?: string,
 ) {
   const wizard = settings?.enabled ? settings.wizard : undefined;
   if (wizard?.localDev) {
@@ -93,6 +94,7 @@ export function setupPage(
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    ${styleNonce ? `<meta property="csp-nonce" nonce="${escapeHtml(styleNonce)}">` : ''}
     <title>Portal setup</title>
     <link rel="stylesheet" href="${SETUP_PATH}/wizard.css">
     <script defer src="${SETUP_PATH}/wizard.js"></script>

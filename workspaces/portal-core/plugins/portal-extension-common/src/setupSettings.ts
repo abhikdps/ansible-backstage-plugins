@@ -10,12 +10,17 @@ export type SetupSettingField =
       minimum?: number;
       maximum?: number;
       format?: 'uri';
+      description?: string;
+      options?: readonly { value: string; label: string }[];
     }
   | {
       type: 'array';
       title: string;
       items: SetupSettingsSchema;
       maxItems?: number;
+      addLabel?: string;
+      itemLabel?: string;
+      description?: string;
     };
 
 export interface SetupSettingsSchema {
@@ -42,4 +47,22 @@ export interface SetupSettingsManifest extends SetupSettingsSection {
 export interface SetupSettingsForm extends SetupSettingsSection {
   values: Record<string, unknown>;
   locked: Record<string, string>;
+  description?: string;
+}
+
+export function setupScheduleFields(label: string) {
+  return {
+    frequency: {
+      type: 'integer',
+      title: `${label} interval (minutes)`,
+      minimum: 1,
+      maximum: 525600,
+    },
+    timeout: {
+      type: 'integer',
+      title: `${label} timeout (minutes)`,
+      minimum: 1,
+      maximum: 525600,
+    },
+  } as const;
 }

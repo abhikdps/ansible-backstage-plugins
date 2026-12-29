@@ -6,7 +6,9 @@ export * from './utils/nameFormatting';
 export {
   aapConnectionSettings,
   aapConnectionPaths,
+  aapIdentitySetupSettings,
   aapSetupSettings,
+  aapTemplatesSetupSettings,
   aapTlsPaths,
   validAapConnection,
 } from './adminSettings';

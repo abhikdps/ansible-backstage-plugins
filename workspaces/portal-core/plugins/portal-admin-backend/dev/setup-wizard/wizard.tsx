@@ -3,16 +3,16 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 // eslint-disable-next-line @backstage/no-undeclared-imports -- Bundled into the standalone browser asset at build time.
 import { createRoot } from 'react-dom/client';
 import {
+  Accordion,
+  AccordionPanel,
+  AccordionTrigger,
   Alert,
   Button,
   Card,
   CardBody,
   CardHeader,
-  Checkbox,
   Flex,
   Link,
-  Radio,
-  RadioGroup,
   Text,
 } from '@backstage/ui';
 import type { SetupSettingsForm } from '@ansible/portal-extension-common';
@@ -102,6 +102,11 @@ function Pending({ revision, appUrl }: { revision: string; appUrl: string }) {
   );
 }
 
+function managedOrganizationCount(policy: Discovery['policy']) {
+  const count = policy.lockedOrgs?.length ?? 0;
+  return policy.multiOrgEnabled === false ? Math.min(count, 1) : count;
+}
+
 function OrgChoices({
   discovery,
   selection,
@@ -112,54 +117,70 @@ function OrgChoices({
   onChange: (ids: number[]) => void;
 }) {
   const { organizations, policy } = discovery;
-  if (policy.multiOrgEnabled === false) {
-    return (
-      <RadioGroup
-        aria-label="AAP organizations"
-        isDisabled={Boolean(policy.lockedOrgs)}
-        value={String(selection[0] ?? '')}
-        onChange={value => onChange([Number(value)])}
-      >
-        {organizations.map(({ id, name }) => (
-          <Radio key={id} value={String(id)}>
-            {name}
-          </Radio>
-        ))}
-      </RadioGroup>
-    );
-  }
+  const single = policy.multiOrgEnabled === false;
+  const locked = Boolean(policy.lockedOrgs);
+  const incompleteScope = managedOrganizationCount(policy) > selection.length;
   return (
-    <Flex direction="column" gap="2">
-      {organizations.map(({ id, name }) => (
-        <Checkbox
-          key={id}
-          isDisabled={Boolean(policy.lockedOrgs)}
-          isSelected={selection.includes(id)}
-          onChange={selected =>
-            onChange(
-              selected
-                ? [...selection, id]
-                : selection.filter(value => value !== id),
-            )
-          }
-        >
-          {name}
-        </Checkbox>
-      ))}
-    </Flex>
+    <fieldset className="setup-orgs">
+      <legend>
+        {single ? 'Choose one organization' : 'Available organizations'}
+      </legend>
+      {locked && (
+        <Alert status="info">
+          Organization scope is managed by deployment configuration.
+        </Alert>
+      )}
+      {!organizations.length && (
+        <Alert status="warning">
+          The service token has access to no organizations.
+        </Alert>
+      )}
+      {incompleteScope && organizations.length > 0 && (
+        <Alert status="warning">
+          The service token cannot access the deployment-managed organization
+          scope.
+        </Alert>
+      )}
+      <div className="setup-org-list">
+        {organizations.map(({ id, name }) => (
+          <label key={id} className="setup-org-choice">
+            <input
+              type={single ? 'radio' : 'checkbox'}
+              name="aap-organization"
+              checked={selection.includes(id)}
+              disabled={locked}
+              onChange={event => {
+                if (single) onChange([id]);
+                else if (event.currentTarget.checked)
+                  onChange([...selection, id]);
+                else onChange(selection.filter(value => value !== id));
+              }}
+            />
+            <span>{name}</span>
+          </label>
+        ))}
+      </div>
+      <Text role="status">
+        {selection.length}{' '}
+        {selection.length === 1 ? 'organization' : 'organizations'} selected
+      </Text>
+      {selection.length > 100 && (
+        <Alert status="warning">Select at most 100 organizations.</Alert>
+      )}
+    </fieldset>
   );
 }
 
 const steps = [
-  'Connect to AAP',
-  'Confirm the portal URL',
-  'Select AAP organizations',
-  'Configure plugin settings',
-  'Apply and test',
+  { title: 'AAP connection', heading: 'Connect to AAP' },
+  { title: 'Organizations', heading: 'Select AAP organizations' },
+  { title: 'Plugin settings', heading: 'Configure plugin settings' },
+  { title: 'Review and apply', heading: 'Review your setup' },
 ];
 
 function Wizard({ catalog }: { catalog: Catalog }) {
   const [step, setStep] = useState(0);
+  const [reached, setReached] = useState(0);
   const [values, setValues] = useState<Record<string, Values>>({});
   const [discovery, setDiscovery] = useState<Discovery>();
   const [selection, setSelection] = useState<number[]>([]);
@@ -170,13 +191,40 @@ function Wizard({ catalog }: { catalog: Catalog }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const aap = catalog.sections.find(form => form.id === aapId)!;
   const additional = catalog.sections.filter(form => form.id !== aapId);
+  const tlsFields = ['checkSSL', 'oauthCheckSSL'];
+  const filterConnectionFields = (tls: boolean): SetupSettingsForm => ({
+    ...aap,
+    schema: {
+      ...aap.schema,
+      properties: Object.fromEntries(
+        Object.entries(aap.schema.properties).filter(
+          ([name]) => tlsFields.includes(name) === tls,
+        ),
+      ),
+    },
+  });
   const connection = values[aap.id] ?? {};
+  const changedForms = additional.filter(form =>
+    Object.values(values[form.id] ?? {}).some(value => value !== undefined),
+  );
 
   useEffect(() => {
     heading.current?.focus();
   }, [step]);
 
+  function goTo(index: number) {
+    setError('');
+    setStep(index);
+    setReached(prior => Math.max(prior, index));
+  }
+
   function edit(section: string, field: string, value: unknown) {
+    if (section === aap.id) {
+      setDiscovery(undefined);
+      setReached(0);
+    } else {
+      setReached(prior => Math.min(prior, 2));
+    }
     setValues(prior => ({
       ...prior,
       [section]: { ...prior[section], [field]: value },
@@ -218,10 +266,14 @@ function Wizard({ catalog }: { catalog: Catalog }) {
       result.policy.multiOrgEnabled === false ? scope?.slice(0, 1) : scope;
     setSelection(
       result.organizations
-        .filter(org => selected?.includes(org.name.toLowerCase()))
+        .filter(org =>
+          selected
+            ? selected.includes(org.name.toLowerCase())
+            : discovery && selection.includes(org.id),
+        )
         .map(org => org.id),
     );
-    setStep(1);
+    goTo(1);
   }
 
   async function save() {
@@ -248,142 +300,231 @@ function Wizard({ catalog }: { catalog: Catalog }) {
   if (revision !== undefined)
     return <Pending revision={revision} appUrl={catalog.appUrl} />;
   return (
-    <Flex direction="column" gap="4">
-      <Text>
-        Step {step + 1} of {steps.length}
-      </Text>
-      <h2 ref={heading} tabIndex={-1}>
-        {steps[step]}
-      </h2>
-      {error && <Alert status="danger">{error}</Alert>}
-      <fieldset
-        disabled={busy}
-        className="setup-fields"
-        aria-label={steps[step]}
-      >
-        {step === 0 && (
-          <Fields
-            form={aap}
-            values={connection}
-            onChange={(field, value) => edit(aap.id, field, value)}
-          />
-        )}
-        {step === 1 && (
-          <>
-            <p>
-              Portal URL <code>{catalog.appUrl}</code>
-            </p>
-            <p>Register this callback in the AAP OAuth application.</p>
-            <p>
-              <code>{catalog.callbackUrl}</code>
-            </p>
-          </>
-        )}
-        {step === 2 && discovery && (
-          <OrgChoices
-            discovery={discovery}
-            selection={selection}
-            onChange={setSelection}
-          />
-        )}
-        {step === 3 && (
-          <Flex direction="column" gap="4">
-            {additional.length === 0 && (
-              <Text>No additional plugin settings are enabled.</Text>
-            )}
-            {additional.map(form => (
-              <Card key={form.id}>
-                <CardHeader>
-                  <h3>{form.title}</h3>
-                </CardHeader>
-                <CardBody>
-                  <Fields
-                    form={form}
-                    values={values[form.id] ?? {}}
-                    onChange={(field, value) => edit(form.id, field, value)}
-                  />
-                </CardBody>
-              </Card>
-            ))}
-          </Flex>
-        )}
-        {step === 4 && (
+    <div className="setup-layout">
+      <nav className="setup-nav" aria-label="Setup steps">
+        <Text weight="bold">Portal setup</Text>
+        <ol>
+          {steps.map(({ title }, index) => (
+            <li key={title}>
+              <Button
+                variant="tertiary"
+                aria-current={index === step ? 'step' : undefined}
+                isDisabled={busy || index > reached}
+                onPress={() => goTo(index)}
+              >
+                <span className="setup-step-number" aria-hidden>
+                  {index + 1}
+                </span>
+                {title}
+              </Button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+      <Card className="setup-stage">
+        <CardHeader>
           <Flex direction="column" gap="2">
-            <ReviewFields form={aap} values={connection} />
-            <Text>
-              Organizations{' '}
-              {discovery?.organizations
-                .filter(org => selection.includes(org.id))
-                .map(org => org.name)
-                .join(', ')}
+            <Text color="secondary">
+              Step {step + 1} of {steps.length}
             </Text>
-            {additional.map(form => (
-              <ReviewFields
-                key={form.id}
-                form={form}
-                values={values[form.id] ?? {}}
-              />
-            ))}
-            <Text>
-              The local Portal will restart after saving the configuration.
-            </Text>
+            <h2 ref={heading} tabIndex={-1}>
+              {steps[step].heading}
+            </h2>
           </Flex>
-        )}
-      </fieldset>
-      <Flex gap="2" className="setup-actions">
-        {step > 0 && (
-          <Button
-            variant="secondary"
-            isDisabled={busy}
-            onPress={() => {
-              setError('');
-              setStep(step - 1);
-            }}
-          >
-            Back
-          </Button>
-        )}
-        {step === 0 && (
-          <Button isDisabled={busy} onPress={() => void run(checkConnection)}>
-            Check connection
-          </Button>
-        )}
-        {step === 1 && <Button onPress={() => setStep(2)}>Confirm URL</Button>}
-        {step === 2 && (
-          <Button
-            isDisabled={selection.length === 0}
-            onPress={() => setStep(3)}
-          >
-            Continue to plugin settings
-          </Button>
-        )}
-        {step === 3 && (
-          <Button
-            isDisabled={busy}
-            onPress={() =>
-              void run(async () => {
-                await request('/review', {
-                  contributions: contributionValues(),
-                });
-                setStep(4);
-              })
-            }
-          >
-            Review
-          </Button>
-        )}
-        {step === 4 && (
-          <Button isDisabled={busy} onPress={() => void run(save)}>
-            Save and restart
-          </Button>
-        )}
-      </Flex>
-      <form method="post" action={`${base}/end`}>
+        </CardHeader>
+        <CardBody>
+          <Flex direction="column" gap="4">
+            {error && <Alert status="danger">{error}</Alert>}
+            <fieldset
+              disabled={busy}
+              className="setup-fields"
+              aria-label={steps[step].heading}
+            >
+              {step === 0 && (
+                <Flex direction="column" gap="4">
+                  <Text>
+                    Use the AAP gateway and OAuth application for this Portal.
+                  </Text>
+                  <Fields
+                    form={filterConnectionFields(false)}
+                    values={connection}
+                    onChange={(field, value) => edit(aap.id, field, value)}
+                  />
+                  <Accordion>
+                    <AccordionTrigger title="OAuth callback and TLS" />
+                    <AccordionPanel>
+                      <Flex direction="column" gap="3">
+                        <Text>
+                          Register this exact callback URL in the AAP OAuth
+                          application.
+                        </Text>
+                        <code>{catalog.callbackUrl}</code>
+                        <Fields
+                          form={filterConnectionFields(true)}
+                          values={connection}
+                          onChange={(field, value) =>
+                            edit(aap.id, field, value)
+                          }
+                        />
+                      </Flex>
+                    </AccordionPanel>
+                  </Accordion>
+                </Flex>
+              )}
+              {step === 1 && discovery && (
+                <Flex direction="column" gap="4">
+                  <Text>
+                    Choose which organizations the Portal will use for AAP
+                    identity and job-template sync.
+                  </Text>
+                  <OrgChoices
+                    discovery={discovery}
+                    selection={selection}
+                    onChange={ids => {
+                      setReached(prior => Math.min(prior, 1));
+                      setSelection(ids);
+                    }}
+                  />
+                </Flex>
+              )}
+              {step === 2 && (
+                <Flex direction="column" gap="3">
+                  <Text>
+                    Open a section to change its settings. You can skip optional
+                    integrations.
+                  </Text>
+                  {additional.map(form => (
+                    <Accordion
+                      key={form.id}
+                      defaultExpanded={form.id === 'ansible.aap-identity-sync'}
+                    >
+                      <AccordionTrigger title={form.title} />
+                      <AccordionPanel>
+                        {form.description && (
+                          <p className="setup-note">{form.description}</p>
+                        )}
+                        <Fields
+                          form={form}
+                          values={values[form.id] ?? {}}
+                          onChange={(field, value) =>
+                            edit(form.id, field, value)
+                          }
+                        />
+                      </AccordionPanel>
+                    </Accordion>
+                  ))}
+                </Flex>
+              )}
+              {step === 3 && (
+                <Flex direction="column" gap="3">
+                  <Text>
+                    The Portal restarts once to apply this setup. Then sign in
+                    with AAP.
+                  </Text>
+                  <Card>
+                    <CardBody>
+                      <ReviewFields form={aap} values={connection} />
+                      <Text>OAuth callback</Text>
+                      <code>{catalog.callbackUrl}</code>
+                    </CardBody>
+                  </Card>
+                  <Card>
+                    <CardBody>
+                      <h3>Organizations</h3>
+                      <Text>
+                        {discovery?.organizations
+                          .filter(org => selection.includes(org.id))
+                          .map(org => org.name)
+                          .join(', ')}
+                      </Text>
+                    </CardBody>
+                  </Card>
+                  <Card>
+                    <CardBody>
+                      <h3>Plugin settings</h3>
+                      <Flex direction="column" gap="3">
+                        {changedForms.map(form => (
+                          <Accordion key={form.id}>
+                            <AccordionTrigger title={form.title} />
+                            <AccordionPanel>
+                              <ReviewFields
+                                form={form}
+                                values={values[form.id]}
+                                showTitle={false}
+                              />
+                            </AccordionPanel>
+                          </Accordion>
+                        ))}
+                        {changedForms.length === 0 && (
+                          <Text>Use the current plugin configuration.</Text>
+                        )}
+                      </Flex>
+                    </CardBody>
+                  </Card>
+                </Flex>
+              )}
+            </fieldset>
+            <Flex gap="2" className="setup-actions">
+              {step > 0 && (
+                <Button
+                  variant="secondary"
+                  isDisabled={busy}
+                  onPress={() => goTo(step - 1)}
+                >
+                  Back
+                </Button>
+              )}
+              {step === 0 && (
+                <Button
+                  isDisabled={busy}
+                  onPress={() => void run(checkConnection)}
+                >
+                  {busy ? 'Checking connection…' : 'Check connection'}
+                </Button>
+              )}
+              {step === 1 && (
+                <Button
+                  isDisabled={
+                    selection.length === 0 ||
+                    selection.length > 100 ||
+                    managedOrganizationCount(discovery?.policy ?? {}) >
+                      selection.length
+                  }
+                  onPress={() => goTo(2)}
+                >
+                  Continue to plugin settings
+                </Button>
+              )}
+              {step === 2 && (
+                <Button
+                  isDisabled={busy}
+                  onPress={() =>
+                    void run(async () => {
+                      await request('/review', {
+                        contributions: contributionValues(),
+                      });
+                      goTo(3);
+                    })
+                  }
+                >
+                  Review and apply
+                </Button>
+              )}
+              {step === 3 && (
+                <Button isDisabled={busy} onPress={() => void run(save)}>
+                  Save and restart
+                </Button>
+              )}
+            </Flex>
+          </Flex>
+        </CardBody>
+      </Card>
+      <form className="setup-end" method="post" action={`${base}/end`}>
         <Button type="submit" variant="tertiary" isDisabled={busy}>
           End setup session
         </Button>
       </form>
-    </Flex>
+    </div>
   );
 }
 
@@ -462,13 +603,37 @@ function Enrollment({ initial }: { initial: DOMStringMap }) {
   }
 
   return (
-    <main className="setup-shell">
-      <h1>Portal setup</h1>
-      {error && <Alert status="danger">{error}</Alert>}
-      {content}
-    </main>
+    <>
+      <header className="setup-header">
+        <h1>Automation Portal</h1>
+      </header>
+      <main className="setup-shell">
+        {catalog ? (
+          content
+        ) : (
+          <Card className="setup-enrollment">
+            <CardHeader>
+              <h2>Portal setup</h2>
+            </CardHeader>
+            <CardBody>
+              {error && <Alert status="danger">{error}</Alert>}
+              {content}
+            </CardBody>
+          </Card>
+        )}
+      </main>
+    </>
   );
 }
+
+const appearance = window.matchMedia('(prefers-color-scheme: dark)');
+function syncTheme() {
+  document.documentElement.dataset.themeMode = appearance.matches
+    ? 'dark'
+    : 'light';
+}
+appearance.addEventListener('change', syncTheme);
+syncTheme();
 
 const mount = document.getElementById('portal-setup');
 if (mount) createRoot(mount).render(<Enrollment initial={mount.dataset} />);

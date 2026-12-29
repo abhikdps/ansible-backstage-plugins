@@ -3,6 +3,7 @@ import type {
   SetupSettingsSchema,
   SetupSettingsSection,
 } from '@ansible/portal-extension-common';
+import { setupScheduleFields } from '@ansible/portal-extension-common';
 
 export const pahSettingsEnabledKey = 'ansible.portal.settings.pah.enabled';
 
@@ -39,10 +40,22 @@ export const pahSetupSettings: SetupSettingsSection = {
     type: 'object',
     properties: {
       enabled: { type: 'boolean', title: 'Enable PAH collection sync' },
+      ...setupScheduleFields('Default repository sync'),
       repositories: {
         type: 'array',
         title: 'Repositories',
-        items: repositorySchema,
+        items: {
+          ...repositorySchema,
+          required: ['name'],
+          properties: {
+            name: repositorySchema.properties.name,
+            ...setupScheduleFields('Repository override'),
+          },
+        },
+        addLabel: 'Add repository',
+        itemLabel: 'Repository',
+        description:
+          'Leave the override empty to use the default repository schedule.',
         maxItems: 30,
       },
     },
