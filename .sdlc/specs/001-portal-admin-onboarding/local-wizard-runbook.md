@@ -25,16 +25,72 @@ With default ports, use `http://127.0.0.1:17077` and the credentials in the
 node .sdlc/specs/001-portal-admin-onboarding/fixtures/aap.cjs
 ```
 
-Confirm the callback, select organizations, and select **Save and restart**.
-Wait for **Open portal sign-in**, then use **RH AAP**. The launcher prints the
-revision it restarts for and the Portal URL when the app is ready.
+Confirm the callback, select organizations, and choose **Continue to plugin
+settings**. This local slice shows the AAP connection and the enabled PAH
+settings. The wizard lists the two certificate checks separately. The generated
+profile sets both to verified TLS, with the values shown as deployment-owned.
+Use the private CA bundle for an AAP gateway with a private certificate.
+
+Enable the PAH contribution with `ansible.portal.settings.pah.enabled: true`
+before boot. To add or remove draft repositories from the wizard, leave
+`pahCollections.repositories` unset in operator configuration. File-provided
+lists, including the examples in the bundled `app-config.yaml`, display as
+read-only. The `pahCollections.enabled` operator setting can also lock the sync
+toggle. Review the draft and select **Save and restart**.
+Wait for **Open portal sign-in**, then select **Sign in with AAP**. The same tab
+opens AAP and returns to the Portal. Sign in as an AAP administrator and select
+**Complete setup** after returning. The launcher prints the revision it restarts
+for and the Portal URL when the app is ready.
 
 Press Ctrl+C to stop the launcher and both Portal processes. To reopen the same
-profile, use the printed `yarn start:fresh --resume` command. Resuming an older
-profile restores Content Management discovery and keeps the saved AAP settings.
+profile, use the printed `yarn start:fresh --resume` command with the same CA
+configuration. Resuming an older profile preserves its saved AAP settings and
+enables same-tab sign-in. If the previous handoff is still pending, open the
+Portal URL and complete it there.
 Run `yarn start:fresh` again to create an empty profile. If you need different ports,
 pass `--app-port` and `--backend-port` and use the matching ports in the OAuth
 callback and the fixture's `PORTAL_TEST_APP_PORT` and `PORTAL_TEST_BACKEND_PORT`.
+
+To test logout with a real gateway, select **Sign out** from the Portal’s
+profile menu, then **Confirm Logout** on AAP. The Portal clears its session
+before opening the gateway configured in the running profile. To return to the
+Portal automatically, add the exact Portal URL printed by the launcher to the
+OAuth application’s **Post logout redirect URIs**. For the default local profile
+this is `http://127.0.0.1:3000/`. When AAP accepts that URL, **Confirm Logout**
+returns you to Portal sign-in. Otherwise, AAP uses its default landing page and
+you can reopen the Portal. If AAP uses an external identity provider, its
+separate session can still affect whether you see a login prompt.
+
+## Change AAP settings in an existing local profile
+
+Open **Administration → Portal Configuration → Connections → AAP connection**
+in a profile running under `yarn start:fresh`. If you are switching gateways,
+enter the service token and OAuth client secret for the new gateway. Register
+the profile's existing callback URL on that AAP instance, and start the Portal
+with `NODE_EXTRA_CA_CERTS` if the instance uses a private CA.
+
+Select **Save**, then **Save and restart** in the confirmation dialog. A change
+to the gateway or service token must pass the organization access check. The
+launcher restarts the same profile and reports the running revision. When OAuth
+settings change, sign in as an AAP administrator and select **Complete setup**
+to verify the new connection. Service-token-only changes preserve the OAuth
+handoff. If another edit is already pending a manual restart, activate it first
+by stopping and resuming the same profile.
+
+If the saved revision fails to start, the launcher attempts once to restore the
+previous running revision. A process that stays up without reaching readiness
+can take up to three minutes to enter recovery. If the Portal starts but the
+new OAuth client fails to sign in, stop the launcher and use this command to
+restore the last revision with a verified AAP administrator sign-in.
+
+```bash
+yarn start:fresh --resume /absolute/path/to/your/profile --restore-aap-sign-in
+```
+
+The failed revision remains available for diagnosis. PAH changes still require
+manual activation. To show the PAH section, set
+`ansible.portal.settings.pah.enabled` to `true` in the profile's `app-config.json`
+before resuming it. Operator-provided repository lists are read-only in the UI.
 
 ## Manual restart and preconfigured upgrade
 

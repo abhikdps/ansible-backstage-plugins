@@ -1,3 +1,5 @@
+import type { SetupSettingsManifest } from '@ansible/portal-extension-common';
+
 export interface Config {
   ansible?: {
     portal?: {
@@ -28,6 +30,10 @@ export interface Config {
         allowedAapUrls?: string[];
         /** Let a claimed session select the AAP gateway in supervised loopback development. */
         localDev?: boolean;
+        /** Allow a local setup operator to select unverified AAP TLS if the connection settings are unlocked. */
+        allowUnverifiedAapTls?: boolean;
+        /** Bootstrap-safe sections supplied by installed plugins through trusted deployment config. */
+        contributions?: SetupSettingsManifest[];
       };
     };
   };

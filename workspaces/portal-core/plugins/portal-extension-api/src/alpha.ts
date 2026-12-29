@@ -105,5 +105,6 @@ export { portalSettingsReadPermission } from '@ansible/portal-extension-common';
 export type {
   AdminSettingsState,
   AdminSettingsApply,
+  AdminSettingsRestart,
   AdminSettingsSaved,
 } from '@ansible/portal-extension-common';

@@ -16,6 +16,7 @@ import { AuthenticationError } from '@backstage/errors';
 import express from 'express';
 import type { OAuthAuthenticatorAuthenticateInput } from '@backstage/plugin-auth-node';
 import type { Config } from '@backstage/config';
+import type { RhaapProviderConfig } from '../rhaapProviderConfig';
 import type { LifecycleStore } from './store';
 import { digest, equal, readRecoveryCredential } from './recoveryCredential';
 
@@ -24,6 +25,7 @@ const cookiePath = '/api/auth/rhaap';
 const proofCookie = 'portal-rhaap-handoff';
 const recoveryCookie = 'portal-rhaap-recovery';
 const proofLifetime = 5 * 60 * 1000;
+const logoutCheckTimeout = 2_000;
 export type CallbackResponse = NonNullable<
   OAuthAuthenticatorAuthenticateInput['req']['res']
 >;
@@ -36,6 +38,20 @@ function readCookie(cookieHeader: string | undefined, name: string) {
   return matches?.length === 1 ? matches[0].slice(prefix.length) : '';
 }
 
+async function acceptsLogoutReturn(destination: URL) {
+  try {
+    const response = await fetch(destination, {
+      credentials: 'omit',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(logoutCheckTimeout),
+    });
+    await response.body?.cancel();
+    return response.status === 200;
+  } catch {
+    return false;
+  }
+}
+
 export function mountLifecycle({
   config,
   store,
@@ -44,6 +60,7 @@ export function mountLifecycle({
   permissions,
   httpRouter,
   logger,
+  browserLogout,
 }: {
   config: Config;
   store: LifecycleStore;
@@ -52,6 +69,7 @@ export function mountLifecycle({
   permissions: PermissionsService;
   httpRouter: HttpRouterService;
   logger: LoggerService;
+  browserLogout?: Pick<RhaapProviderConfig, 'host' | 'clientId'>;
 }) {
   const backend = new URL(config.getString('backend.baseUrl'));
   const app = new URL(config.getString('app.baseUrl'));
@@ -120,6 +138,37 @@ export function mountLifecycle({
       recoveryClaimed: claimed,
     });
   });
+  if (browserLogout) {
+    const gateway = new URL(browserLogout.host);
+    if (
+      !['http:', 'https:'].includes(gateway.protocol) ||
+      gateway.username ||
+      gateway.password ||
+      gateway.search ||
+      gateway.hash
+    ) {
+      throw new Error('AAP browser logout requires a valid gateway URL.');
+    }
+    const destination = new URL('/o/logout/', gateway);
+    destination.searchParams.set('client_id', browserLogout.clientId);
+    const portalReturn = new URL(app.origin);
+    portalReturn.pathname = app.pathname;
+    const destinationWithReturn = new URL(destination);
+    destinationWithReturn.searchParams.set(
+      'post_logout_redirect_uri',
+      portalReturn.href,
+    );
+    const route = `${path}/browser-logout`;
+    api.get(route, async (_req, res) => {
+      res.set('Referrer-Policy', 'no-referrer');
+      // AAP checks registration on the confirmation GET before any session ends.
+      const returnAllowed = await acceptsLogoutReturn(destinationWithReturn);
+      res.redirect(
+        returnAllowed ? destinationWithReturn.href : destination.href,
+      );
+    });
+    httpRouter.addAuthPolicy({ path: route, allow: 'unauthenticated' });
+  }
   api.post(`${path}/handoff`, async (req, res) => {
     const request = req as unknown as Parameters<
       typeof httpAuth.credentials
@@ -222,7 +271,39 @@ export function mountLifecycle({
   httpRouter.use(api as any);
 
   return {
-    async issue(response: CallbackResponse, token: string) {
+    async canRefresh() {
+      return Boolean((await store.read())?.ready);
+    },
+    async canRefreshRedirect(cookie: string | undefined, refresh: string) {
+      const proof = readCookie(cookie, proofCookie);
+      return (
+        !!proof && store.canRefreshRedirect(digest(proof), digest(refresh))
+      );
+    },
+    async bindRedirectToken(
+      cookie: string | undefined,
+      refresh: string,
+      newRefresh: string,
+      principal: string,
+      token: string,
+    ) {
+      const proof = readCookie(cookie, proofCookie);
+      return (
+        !!proof &&
+        store.bindRedirectToken(
+          digest(proof),
+          digest(refresh),
+          digest(newRefresh),
+          principal,
+          digest(token),
+        )
+      );
+    },
+    async issue(
+      response: CallbackResponse,
+      token: string,
+      redirect?: { refreshToken: string; principal: string },
+    ) {
       const state = await store.read();
       if (!state || state.ready) return;
       const session = randomBytes(32).toString('base64url');
@@ -230,6 +311,10 @@ export function mountLifecycle({
         digest(session),
         digest(token),
         Date.now() + proofLifetime,
+        redirect && {
+          refresh: digest(redirect.refreshToken),
+          principal: redirect.principal,
+        },
       );
       response.cookie(proofCookie, session, {
         ...cookies,

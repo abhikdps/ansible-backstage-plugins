@@ -47,6 +47,20 @@ describe('performAapLogout', () => {
       'post_logout_redirect_uri',
     ]);
   });
+
+  it('uses the backend gateway settings in a supervised profile without injected AAP config', async () => {
+    await logout(
+      new MockConfigApi({
+        backend: { baseUrl: 'http://localhost:7007/' },
+        ansible: { portal: { authLifecycle: { sameTab: true } } },
+      }),
+    );
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
+    expect(identity.signOut).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toBe(
+      'http://localhost:7007/api/auth/rhaap/lifecycle/browser-logout',
+    );
+  });
   it('supports source-app base paths, encoded client IDs, and the default environment', async () => {
     await logout(
       new MockConfigApi({

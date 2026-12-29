@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Content,
+  ContentHeader,
   Header,
+  InfoCard,
   Page,
   UserIdentity,
 } from '@backstage/core-components';
@@ -14,10 +16,12 @@ import {
   type SignInPageProps,
 } from '@backstage/core-plugin-api';
 import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { rhAapAuthApiRef } from '../../api';
 import { performAapLogout } from '../../logout';
 
@@ -27,11 +31,52 @@ type LifecycleStatus = {
   recoveryClaimed: boolean;
 };
 
+const signInFailure =
+  'We could not sign you in with Ansible Automation Platform. Please try again.';
+const returnPathKey = 'ansible.portal.aapReturnPath';
+const cardLayout = { flex: '1 1 300px', maxWidth: 400, minWidth: 0 };
+
+function rememberReturnPath(url: URL) {
+  url.searchParams.delete('aap-sign-in');
+  try {
+    sessionStorage.setItem(returnPathKey, url.href);
+  } catch {
+    // The fixed Portal callback is the fallback if storage is unavailable.
+  }
+}
+
+function takeReturnPath(fallback: URL) {
+  let target = fallback;
+  try {
+    const stored = sessionStorage.getItem(returnPathKey);
+    sessionStorage.removeItem(returnPathKey);
+    if (stored) {
+      const candidate = new URL(stored);
+      if (
+        candidate.origin === fallback.origin &&
+        !candidate.pathname.startsWith('//')
+      ) {
+        target = candidate;
+      }
+    }
+  } catch {
+    // Use the fixed Portal callback if storage is unavailable.
+  }
+  target.searchParams.delete('aap-sign-in');
+  return `${target.pathname}${target.search}${target.hash}`;
+}
+
 export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
   const auth = useApi(rhAapAuthApiRef);
   const config = useApi(configApiRef);
   const errors = useApi(errorApiRef);
   const discovery = useApi(discoveryApiRef);
+  const sameTab =
+    config.getOptionalBoolean('ansible.portal.authLifecycle.sameTab') ?? false;
+  const [searchParams] = useSearchParams();
+  const { pathname, search, hash } = useLocation();
+  const navigate = useNavigate();
+  const redirectResult = sameTab ? searchParams.get('aap-sign-in') : null;
   const [status, setStatus] = useState<LifecycleStatus>();
   const [signedIn, setSignedIn] = useState<{
     identity: IdentityApi;
@@ -40,6 +85,17 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
   const [credential, setCredential] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const finishSignIn = useCallback(
+    (identity: IdentityApi) => {
+      if (redirectResult === 'returned') {
+        const fallback = new URL(window.location.href);
+        navigate(takeReturnPath(fallback), { replace: true });
+      }
+      onSignInSuccess(identity);
+    },
+    [navigate, onSignInSuccess, redirectResult],
+  );
 
   const lifecycleRequest = useCallback(
     async (operation = '', options?: RequestInit) => {
@@ -55,22 +111,43 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
   );
 
   useEffect(() => {
-    let active = true;
-    lifecycleRequest()
-      .then(response => response.json() as Promise<LifecycleStatus>)
-      .then(async value => {
-        if (value.ready && !value.recoveryClaimed) {
+    const controller = new AbortController();
+    const deadline = Date.now() + 400_000;
+    let retry: ReturnType<typeof setTimeout>;
+    async function checkStatus() {
+      try {
+        const response = await lifecycleRequest('', {
+          signal: controller.signal,
+        });
+        const value: LifecycleStatus = await response.json();
+        if (controller.signal.aborted) return;
+        if (
+          !value.recoveryClaimed &&
+          (value.ready || redirectResult === 'returned')
+        ) {
           // An existing browser session can survive navigation. An optional lookup
           // never starts an OAuth popup for a signed-out user.
           const existing = await auth
             .getBackstageIdentity({ optional: true })
             .catch(() => undefined);
-          if (existing && active) {
+          if (existing && !controller.signal.aborted) {
+            if (!value.ready) {
+              // Use the exact token bound during the callback's browser refresh.
+              setSignedIn({
+                identity: UserIdentity.create({
+                  authApi: auth,
+                  identity: existing.identity,
+                }),
+                token: existing.token,
+              });
+              setStatus(value);
+              return;
+            }
             const profile = await auth
               .getProfile({ optional: true })
               .catch(() => undefined);
-            if (active)
-              onSignInSuccess(
+            if (!controller.signal.aborted)
+              finishSignIn(
                 UserIdentity.create({
                   authApi: auth,
                   identity: existing.identity,
@@ -80,16 +157,26 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
             return;
           }
         }
-        if (active) setStatus(value);
-      })
-      .catch(() => {
-        if (active)
+        if (!controller.signal.aborted) {
+          if (redirectResult === 'failed' || redirectResult === 'returned')
+            setMessage(signInFailure);
+          setStatus(value);
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (Date.now() >= deadline) {
           setMessage('Authentication status is unavailable. Reload to retry.');
-      });
+          return;
+        }
+        retry = setTimeout(() => void checkStatus(), 1000);
+      }
+    }
+    void checkStatus();
     return () => {
-      active = false;
+      controller.abort();
+      clearTimeout(retry);
     };
-  }, [auth, lifecycleRequest, onSignInSuccess]);
+  }, [auth, finishSignIn, lifecycleRequest, redirectResult]);
 
   async function run(action: () => Promise<void>, failure: string) {
     setMessage('');
@@ -105,6 +192,21 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
 
   function signIn() {
     return run(async () => {
+      if (sameTab) {
+        const base = await discovery.getBaseUrl('auth');
+        const start = new URL(`${base}/rhaap/start`);
+        start.search = new URLSearchParams({
+          env: config.getOptionalString('auth.environment') ?? 'development',
+          flow: 'redirect',
+          origin: window.location.origin,
+          scope: 'read write',
+        }).toString();
+        const returnPath = new URL(window.location.origin);
+        Object.assign(returnPath, { pathname, search, hash });
+        rememberReturnPath(returnPath);
+        window.location.assign(start.href);
+        return;
+      }
       const result = await auth.getBackstageIdentity({ instantPopup: true });
       if (!result) throw new Error('AAP sign-in did not return an identity.');
       const profile = await auth.getProfile();
@@ -114,11 +216,11 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
         profile,
       });
       if (status?.ready) {
-        onSignInSuccess(identity);
+        finishSignIn(identity);
       } else {
         setSignedIn({ identity, token: result.token });
       }
-    }, 'We could not sign you in with Ansible Automation Platform. Please try again.');
+    }, signInFailure);
   }
 
   function claim(event: FormEvent<HTMLFormElement>) {
@@ -135,115 +237,177 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
     }, 'The recovery credential could not be claimed.');
   }
 
+  function completeSetup() {
+    if (!signedIn?.token) return;
+    void run(async () => {
+      await lifecycleRequest('/handoff', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${signedIn.token}` },
+      });
+      finishSignIn(signedIn.identity);
+    }, 'Setup could not be completed. Sign in with an AAP administrator who can edit Portal Settings.');
+  }
+
+  function signOut() {
+    if (!signedIn) return;
+    void run(async () => {
+      setSignedIn(undefined);
+      await performAapLogout({
+        auth,
+        identity: signedIn.identity,
+        config,
+        errors,
+      });
+    }, 'Sign-out could not be completed.');
+  }
+
+  const signInDescription = status?.ready
+    ? 'Use your Ansible Automation Platform account.'
+    : 'Sign in with an AAP administrator to verify this Portal’s AAP OAuth connection.';
+  const showRecovery =
+    status &&
+    !signedIn &&
+    (status.recoveryAvailable || status.recoveryClaimed || !status.ready);
+
   return (
     <Page themeId="home">
       <Header title={config.getString('app.title')} />
       <Content>
-        <Stack spacing={2} maxWidth={480}>
+        <Stack spacing={2} maxWidth={820} mx="auto">
+          <ContentHeader
+            title={signedIn ? 'Verify the AAP connection' : 'Sign in'}
+            textAlign="center"
+          />
           {message && <Alert severity="error">{message}</Alert>}
           {!status && !message && (
-            <Typography>Checking authentication status…</Typography>
+            <Typography role="status" align="center">
+              Checking authentication status…
+            </Typography>
           )}
-          {status && !signedIn && (
-            <Button variant="contained" disabled={busy} onClick={signIn}>
-              Sign in with AAP
-            </Button>
-          )}
-          {signedIn && (
-            <>
-              <Button
-                variant="contained"
-                disabled={busy || !signedIn.token}
-                onClick={() =>
-                  run(async () => {
-                    await lifecycleRequest('/handoff', {
-                      method: 'POST',
-                      headers: { Authorization: `Bearer ${signedIn.token}` },
-                    });
-                    onSignInSuccess(signedIn.identity);
-                  }, 'Setup could not be completed. Sign in with an AAP administrator who can edit Portal Settings.')
-                }
+          <Box display="flex" flexWrap="wrap" justifyContent="center" gap={2}>
+            {(status || signedIn) && (
+              <Box
+                component="section"
+                aria-labelledby="aap-card-title"
+                sx={cardLayout}
               >
-                Complete setup
-              </Button>
-              <Button
-                disabled={busy}
-                onClick={() => onSignInSuccess(signedIn.identity)}
-              >
-                Continue to portal
-              </Button>
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    setSignedIn(undefined);
-                    await performAapLogout({
-                      auth,
-                      identity: signedIn.identity,
-                      config,
-                      errors,
-                    });
-                  }, 'Sign-out could not be completed.')
-                }
-              >
-                Sign out
-              </Button>
-            </>
-          )}
-          {status &&
-            !signedIn &&
-            (status.recoveryAvailable ||
-              status.recoveryClaimed ||
-              !status.ready) && (
-              <>
-                <Typography component="h2" variant="h6">
-                  Local recovery
-                </Typography>
-                {status.recoveryAvailable && (
-                  <Stack component="form" spacing={2} onSubmit={claim}>
-                    <TextField
-                      label="Recovery credential"
-                      type="password"
-                      autoComplete="off"
-                      required
-                      inputProps={{ maxLength: 43 }}
-                      value={credential}
-                      onChange={event => setCredential(event.target.value)}
-                    />
-                    <Button type="submit" disabled={busy}>
-                      Open recovery
-                    </Button>
-                  </Stack>
-                )}
-                {status.recoveryClaimed && (
-                  <>
-                    <Alert severity="info">
-                      {status.ready
-                        ? 'AAP handoff is complete.'
-                        : 'AAP handoff is pending.'}{' '}
-                      Use the deployment operator’s offline settings recovery
-                      command to restore configuration.
-                    </Alert>
-                    <Button
-                      disabled={busy}
-                      onClick={() =>
-                        run(async () => {
-                          await lifecycleRequest('/close', { method: 'POST' });
-                          setStatus(await (await lifecycleRequest()).json());
-                        }, 'Recovery could not be closed.')
-                      }
+                <InfoCard
+                  title="RH AAP"
+                  titleTypographyProps={{
+                    component: 'h3',
+                    id: 'aap-card-title',
+                  }}
+                  variant="fullHeight"
+                  actions={
+                    <Stack
+                      direction="row"
+                      justifyContent="flex-end"
+                      flexWrap="wrap"
+                      gap={1}
+                      width="100%"
                     >
-                      Close recovery
-                    </Button>
-                  </>
-                )}
-                {!status.recoveryAvailable && !status.recoveryClaimed && (
+                      {signedIn ? (
+                        <>
+                          <Button disabled={busy} onClick={signOut}>
+                            Sign out
+                          </Button>
+                          <Button
+                            disabled={busy}
+                            onClick={() => finishSignIn(signedIn.identity)}
+                          >
+                            Continue to portal
+                          </Button>
+                          <Button
+                            variant="contained"
+                            disabled={busy || !signedIn.token}
+                            onClick={completeSetup}
+                          >
+                            Complete setup
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          variant="outlined"
+                          disabled={busy}
+                          onClick={signIn}
+                        >
+                          Sign in with AAP
+                        </Button>
+                      )}
+                    </Stack>
+                  }
+                >
                   <Typography>
-                    Ask the deployment operator for a recovery credential.
+                    {signedIn
+                      ? 'Complete setup to verify this Portal’s AAP OAuth connection.'
+                      : signInDescription}
                   </Typography>
-                )}
-              </>
+                </InfoCard>
+              </Box>
             )}
+            {showRecovery && (
+              <Box
+                component="section"
+                aria-labelledby="recovery-card-title"
+                sx={cardLayout}
+              >
+                <InfoCard
+                  title="Local recovery"
+                  titleTypographyProps={{
+                    component: 'h3',
+                    id: 'recovery-card-title',
+                  }}
+                  variant="fullHeight"
+                >
+                  {status.recoveryAvailable && (
+                    <Stack component="form" spacing={2} onSubmit={claim}>
+                      <TextField
+                        label="Recovery credential"
+                        type="password"
+                        autoComplete="off"
+                        required
+                        inputProps={{ maxLength: 43 }}
+                        value={credential}
+                        onChange={event => setCredential(event.target.value)}
+                      />
+                      <Button type="submit" disabled={busy}>
+                        Open recovery
+                      </Button>
+                    </Stack>
+                  )}
+                  {status.recoveryClaimed && (
+                    <Stack spacing={2}>
+                      <Alert severity="info">
+                        {status.ready
+                          ? 'AAP handoff is complete.'
+                          : 'AAP handoff is pending.'}{' '}
+                        Use the deployment operator’s offline settings recovery
+                        command to restore configuration.
+                      </Alert>
+                      <Button
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            await lifecycleRequest('/close', {
+                              method: 'POST',
+                            });
+                            setStatus(await (await lifecycleRequest()).json());
+                          }, 'Recovery could not be closed.')
+                        }
+                      >
+                        Close recovery
+                      </Button>
+                    </Stack>
+                  )}
+                  {!status.recoveryAvailable && !status.recoveryClaimed && (
+                    <Typography>
+                      Ask the deployment operator for a recovery credential.
+                    </Typography>
+                  )}
+                </InfoCard>
+              </Box>
+            )}
+          </Box>
         </Stack>
       </Content>
     </Page>

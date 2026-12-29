@@ -94,6 +94,7 @@ export {
 } from './eeRepositoryIdentity';
 export {
   pahRepositorySettings,
+  pahSetupSettings,
   pahSettingsEnabledKey,
   pahRepositoryPath,
   validPahSchedule,

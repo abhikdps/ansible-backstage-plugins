@@ -3,6 +3,7 @@ import {
   aapConnectionSettings,
   validAapConnection,
   type AapConnectionValues,
+  type AapSetupConnection,
 } from '@ansible/aap-common';
 import {
   pahRepositorySettings,
@@ -24,12 +25,19 @@ import type {
 import type { ConfigSourceData } from '@backstage/config-loader';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import express, { type ErrorRequestHandler } from 'express';
+import {
+  canonicalBase,
+  discoverOrganizations,
+  organizationPolicy,
+} from '../setup/discovery';
 import { settingsKey } from './crypto';
 import { settingsOwners } from './owners';
 import {
   readRevision,
+  readLocalRestart,
   readSelection,
   saveAdminRevision,
+  isLocalRestartPending,
   SettingsConflict,
   type SettingsDb,
   type SettingsDocument,
@@ -47,6 +55,7 @@ export function mountAdminSettings(options: {
   operatorSources: ConfigSourceData[];
   environment: string;
   logger: LoggerService;
+  localRestart?: boolean;
 }) {
   const {
     db,
@@ -56,6 +65,7 @@ export function mountAdminSettings(options: {
     permissions,
     operatorSources,
     environment,
+    localRestart,
   } = options;
   const owners = settingsOwners(operatorSources, environment);
   const key = settingsKey();
@@ -142,6 +152,74 @@ export function mountAdminSettings(options: {
     return { ...document, aap };
   }
 
+  function readEffectiveAap(document: SettingsDocument): AapSetupConnection {
+    const config = owners.effective(document);
+    return {
+      baseUrl: config.getString(owners.aapPaths.baseUrl[0]),
+      token: config.getString(owners.aapPaths.token[0]),
+      clientId: config.getString(owners.aapPaths.clientId[0]),
+      clientSecret: config.getString(owners.aapPaths.clientSecret[0]),
+      checkSSL: config.getOptionalBoolean('ansible.rhaap.checkSSL') ?? true,
+    };
+  }
+
+  async function checkAapRestart(
+    document: SettingsDocument,
+    updated: SettingsDocument,
+    patch: Record<string, unknown>,
+  ): Promise<AdminSettingsApply> {
+    const current = readEffectiveAap(document);
+    const candidate = readEffectiveAap(updated);
+    const gatewayChanged =
+      canonicalBase(current.baseUrl) !== canonicalBase(candidate.baseUrl);
+    if (
+      gatewayChanged &&
+      ![patch.token, patch.clientSecret].every(
+        value => typeof value === 'string' && value.trim(),
+      )
+    ) {
+      throw new InvalidSettings(
+        'Enter the service token and OAuth client secret for the new AAP gateway.',
+      );
+    }
+
+    if (gatewayChanged || current.token !== candidate.token) {
+      const config = owners.effective(updated);
+      const allowedUrls = config.getOptionalStringArray(
+        'ansible.portal.onboarding.allowedAapUrls',
+      );
+      const policy = organizationPolicy(config, environment);
+      let available;
+      try {
+        available = await discoverOrganizations(
+          candidate,
+          allowedUrls?.length ? allowedUrls : [candidate.baseUrl],
+        );
+      } catch {
+        throw new InvalidSettings(
+          'Could not list AAP organizations. Check the AAP URL, TLS certificate, and service token.',
+        );
+      }
+      const selected = policy.multiOrgEnabled
+        ? policy.lockedOrgs
+        : policy.lockedOrgs?.slice(0, 1);
+      const names = new Set(available.map(org => org.name.toLowerCase()));
+      if (selected?.some(name => !names.has(name))) {
+        throw new InvalidSettings(
+          'The new AAP connection does not have access to the Portal’s selected organizations.',
+        );
+      }
+    }
+
+    return {
+      mode: 'automatic-restart',
+      requiresSignIn:
+        current.baseUrl !== candidate.baseUrl ||
+        current.clientId !== candidate.clientId ||
+        current.clientSecret !== candidate.clientSecret,
+    };
+  }
+
   registry.addPermissions([
     portalSettingsReadPermission,
     portalSettingsUpdatePermission,
@@ -206,47 +284,61 @@ export function mountAdminSettings(options: {
             'Supply a revision and at least one changed setting.',
           );
         }
-        if (restartConfirmed === true) {
+        const state = await readSelection(db);
+        if (state.selected_revision !== expectedRevision) {
+          throw new SettingsConflict('Settings changed. Reload before saving.');
+        }
+        if (isLocalRestartPending(await readLocalRestart(db))) {
           throw new SettingsConflict(
-            'Automatic restart is unavailable for this deployment.',
+            'The Portal is applying settings. Wait for the restart to finish.',
           );
         }
+        const { document } = await readRevision(db, expectedRevision, key);
+        const updated = updateSection(section.id, document, patch);
+        const changed = !isDeepStrictEqual(document, updated);
+        const automatic =
+          !!localRestart && changed && section.id === aapConnectionSettings.id;
+        if (automatic && state.verified_revision !== expectedRevision) {
+          throw new SettingsConflict(
+            'Restart to apply the existing pending settings before changing the AAP connection.',
+          );
+        }
+        if (!preview && automatic !== (restartConfirmed === true)) {
+          throw new SettingsConflict(
+            automatic
+              ? 'Confirm the automatic restart before saving these settings.'
+              : 'Automatic restart is unavailable for this edit.',
+          );
+        }
+        const apply: AdminSettingsApply = automatic
+          ? await checkAapRestart(document, updated, patch)
+          : { mode: changed ? 'manual-restart' : 'none' };
         if (preview) {
-          const state = await readSelection(db);
-          if (state.selected_revision !== expectedRevision) {
-            throw new SettingsConflict(
-              'Settings changed. Reload before saving.',
-            );
-          }
-          const { document } = await readRevision(db, expectedRevision, key);
-          const updated = updateSection(section.id, document, patch);
-          const mode = isDeepStrictEqual(document, updated)
-            ? 'none'
-            : 'manual-restart';
-          response.json({ mode } satisfies AdminSettingsApply);
+          response.json(apply);
           return;
         }
-        const revision = await db.transaction(async transaction => {
-          const state = await readSelection(transaction);
-          if (state.selected_revision !== expectedRevision) {
-            throw new SettingsConflict(
-              'Settings changed. Reload before saving.',
-            );
-          }
-          const { document } = await readRevision(
-            transaction,
-            expectedRevision,
-            key,
-          );
-          return saveAdminRevision(
+        if (!changed) {
+          response.json({
+            revision: expectedRevision,
+            pendingRestart: state.verified_revision !== expectedRevision,
+          });
+          return;
+        }
+        const revision = await db.transaction(transaction =>
+          saveAdminRevision(
             transaction,
             expectedRevision,
             environment,
-            updateSection(section.id, document, patch),
+            updated,
             key,
-          );
+            automatic,
+          ),
+        );
+        response.json({
+          revision,
+          pendingRestart: true,
+          ...(automatic && { restart: { revision, state: 'queued' } }),
         });
-        response.json({ revision, pendingRestart: true });
         return;
       }
       const state = await readSelection(db);
@@ -255,12 +347,24 @@ export function mountAdminSettings(options: {
         return;
       }
       const { document } = await readRevision(db, state.selected_revision, key);
+      const restart =
+        localRestart && section.id === aapConnectionSettings.id
+          ? await readLocalRestart(db)
+          : undefined;
+      const showRestart =
+        restart &&
+        [restart.revision, restart.previousRevision].includes(
+          state.selected_revision,
+        );
       response.json({
         ...readSection(section.id, document),
         revision: state.selected_revision,
         pendingRestart: state.selected_revision !== state.verified_revision,
         canEdit: edit.result === AuthorizeResult.ALLOW,
         supportsApplyPreview: true,
+        ...(showRestart && {
+          restart: { revision: restart.revision, state: restart.state },
+        }),
       } satisfies AdminSettingsState);
     },
   );

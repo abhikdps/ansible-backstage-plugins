@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ConfigReader } from '@backstage/config';
 import { configApiRef, discoveryApiRef } from '@backstage/core-plugin-api';
@@ -30,6 +30,7 @@ describe('SignInPage', () => {
     routeEntries?: string[],
     lifecycle = false,
     onboarding = false,
+    sameTab = false,
   ) => {
     await renderInTestApp(
       <TestApiProvider
@@ -40,7 +41,7 @@ describe('SignInPage', () => {
               app: { title: 'Test Portal' },
               ansible: {
                 portal: {
-                  authLifecycle: { enabled: lifecycle },
+                  authLifecycle: { enabled: lifecycle, sameTab },
                   onboarding: { enabled: onboarding },
                 },
               },
@@ -69,7 +70,7 @@ describe('SignInPage', () => {
   });
 
   it.each(['setup', 'pending-restart'])(
-    'links to the setup plugin in the %s state',
+    'links to the setup plugin from a card in the %s state',
     async state => {
       const originalFetch = globalThis.fetch;
       globalThis.fetch = jest
@@ -78,8 +79,11 @@ describe('SignInPage', () => {
       try {
         const authApi = createAuthApi();
         await render(authApi, jest.fn(), undefined, true, true);
+        const card = await screen.findByRole('region', {
+          name: 'Portal setup',
+        });
         expect(
-          await screen.findByRole('link', { name: 'Open Portal setup' }),
+          within(card).getByRole('link', { name: 'Open Portal setup' }),
         ).toHaveAttribute('href', 'https://portal.test/api/portal-admin/setup');
         expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
       } finally {
@@ -243,7 +247,8 @@ describe('SignInPage', () => {
       });
       expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
       await userEvent.click(signIn);
-      const complete = await screen.findByRole('button', {
+      const aapCard = await screen.findByRole('region', { name: 'RH AAP' });
+      const complete = within(aapCard).getByRole('button', {
         name: 'Complete setup',
       });
       expect(onSignInSuccess).not.toHaveBeenCalled();
@@ -254,6 +259,61 @@ describe('SignInPage', () => {
         method: 'POST',
         headers: { Authorization: 'Bearer test-token' },
       });
+    });
+
+    it('completes same-tab handoff with the browser session identity', async () => {
+      fetchMock
+        .mockResolvedValueOnce(response({ ready: false }))
+        .mockResolvedValueOnce(response({}));
+      const authApi = createAuthApi();
+      authApi.getBackstageIdentity.mockResolvedValue(identity);
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        ['/?aap-sign-in=returned'],
+        true,
+        false,
+        true,
+      );
+
+      const complete = await screen.findByRole('button', {
+        name: 'Complete setup',
+      });
+      expect(authApi.getBackstageIdentity).toHaveBeenCalledTimes(1);
+      expect(authApi.getBackstageIdentity).toHaveBeenCalledWith({
+        optional: true,
+      });
+      expect(authApi.getProfile).not.toHaveBeenCalled();
+      expect(onSignInSuccess).not.toHaveBeenCalled();
+      await userEvent.click(complete);
+      expect(fetchMock).toHaveBeenCalledWith(`${base}/handoff`, {
+        credentials: 'include',
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token' },
+      });
+      await waitFor(() => expect(onSignInSuccess).toHaveBeenCalledTimes(1));
+    });
+
+    it('offers a retry after a failed same-tab callback', async () => {
+      fetchMock.mockResolvedValueOnce(response({ ready: false }));
+      const authApi = createAuthApi();
+      const { onSignInSuccess } = await render(
+        authApi,
+        jest.fn(),
+        ['/?aap-sign-in=failed'],
+        true,
+        false,
+        true,
+      );
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'We could not sign you in with Ansible Automation Platform.',
+      );
+      expect(
+        screen.getByRole('button', { name: 'Sign in with AAP' }),
+      ).toBeEnabled();
+      expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
+      expect(onSignInSuccess).not.toHaveBeenCalled();
     });
 
     it('shows an explicit sign-in action after logout without starting a popup', async () => {
@@ -275,9 +335,13 @@ describe('SignInPage', () => {
         true,
       );
 
-      const signIn = await screen.findByRole('button', {
+      const aapCard = await screen.findByRole('region', { name: 'RH AAP' });
+      const signIn = within(aapCard).getByRole('button', {
         name: 'Sign in with AAP',
       });
+      expect(
+        screen.queryByRole('region', { name: 'Local recovery' }),
+      ).not.toBeInTheDocument();
       expect(authApi.getBackstageIdentity).toHaveBeenCalledTimes(1);
       expect(authApi.getBackstageIdentity).toHaveBeenCalledWith({
         optional: true,
@@ -288,6 +352,56 @@ describe('SignInPage', () => {
       expect(authApi.getBackstageIdentity).toHaveBeenLastCalledWith({
         instantPopup: true,
       });
+    });
+
+    it('reconnects to the sign-in lifecycle after a temporary backend outage', async () => {
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 503 });
+      fetchMock.mockResolvedValueOnce(
+        response({
+          ready: false,
+          recoveryAvailable: false,
+          recoveryClaimed: false,
+        }),
+      );
+      const authApi = createAuthApi();
+      await render(authApi, jest.fn(), undefined, true);
+
+      expect(
+        await screen.findByRole(
+          'button',
+          { name: 'Sign in with AAP' },
+          { timeout: 3000 },
+        ),
+      ).toBeVisible();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(authApi.getBackstageIdentity).not.toHaveBeenCalled();
+    });
+
+    it('leaves the setup entry when the Portal reports that it is running', async () => {
+      fetchMock.mockResolvedValueOnce(response({ state: 'pending-restart' }));
+      fetchMock.mockResolvedValueOnce(response({ state: 'running' }));
+      fetchMock.mockResolvedValueOnce(
+        response({
+          ready: false,
+          recoveryAvailable: false,
+          recoveryClaimed: false,
+        }),
+      );
+      await render(createAuthApi(), jest.fn(), undefined, true, true);
+
+      expect(
+        await screen.findByRole('link', { name: 'Open Portal setup' }),
+      ).toBeVisible();
+      expect(
+        await screen.findByRole(
+          'button',
+          { name: 'Sign in with AAP' },
+          { timeout: 3000 },
+        ),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole('link', { name: 'Open Portal setup' }),
+      ).not.toBeInTheDocument();
     });
 
     it('opens recovery without supplying a Backstage identity', async () => {
@@ -314,12 +428,15 @@ describe('SignInPage', () => {
         true,
       );
 
+      const recovery = await screen.findByRole('region', {
+        name: 'Local recovery',
+      });
       await userEvent.type(
-        await screen.findByLabelText(/Recovery credential/),
+        within(recovery).getByLabelText(/Recovery credential/),
         'fixture-secret',
       );
       await userEvent.click(
-        screen.getByRole('button', { name: 'Open recovery' }),
+        within(recovery).getByRole('button', { name: 'Open recovery' }),
       );
       expect(
         await screen.findByRole('button', { name: 'Close recovery' }),

@@ -28,6 +28,7 @@ import {
   type AdminSettingsApply,
   type AdminSettingsDescriptor,
   type AdminSettingsEditorProps,
+  type AdminSettingsRestart,
   type AdminSettingsSaved,
   type AdminSettingsState,
 } from '@ansible/portal-extension-api/alpha';
@@ -120,7 +121,13 @@ function SettingsSection({
     edit: SettingsEdit;
     requiresSignIn?: boolean;
   }>();
-  const [restartRequested, setRestartRequested] = useState(false);
+  const [restartRequested, setRestartRequested] = useState<{
+    revision: string;
+    requiresSignIn?: boolean;
+  }>();
+  const [restartOutcome, setRestartOutcome] = useState<
+    'applied' | 'rolled-back' | 'failed'
+  >();
   const Editor = useMemo(
     () =>
       loadEditor &&
@@ -162,7 +169,19 @@ function SettingsSection({
   const load = useCallback(async () => {
     setError(false);
     try {
-      setState(await call<AdminSettingsState>(settings.getOperationId));
+      const settingsState = await call<AdminSettingsState>(
+        settings.getOperationId,
+      );
+      setState(settingsState);
+      const restart = settingsState.restart;
+      if (
+        restart &&
+        ['queued', 'starting', 'restoring'].includes(restart.state)
+      ) {
+        setRestartRequested(
+          current => current ?? { revision: restart.revision },
+        );
+      }
     } catch {
       setError(true);
     }
@@ -171,8 +190,73 @@ function SettingsSection({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!restartRequested) return undefined;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + 400_000;
+    async function checkRestart() {
+      try {
+        const base = await discovery.getBaseUrl('portal-admin');
+        const response = await fetch(`${base}/setup/status`, {
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(2500),
+          ]),
+        });
+        const status = response.ok
+          ? ((await response.json()) as {
+              state: string;
+              restart?: AdminSettingsRestart;
+            })
+          : undefined;
+        if (controller.signal.aborted) return;
+        const restart = status?.restart;
+        if (
+          status?.state === 'running' &&
+          restart?.revision === restartRequested?.revision
+        ) {
+          if (
+            restart?.state === 'applied' ||
+            restart?.state === 'rolled-back' ||
+            restart?.state === 'failed'
+          ) {
+            if (
+              restart.state === 'applied' &&
+              restartRequested?.requiresSignIn
+            ) {
+              window.location.reload();
+              return;
+            }
+            setRestartOutcome(restart.state);
+            setRestartRequested(undefined);
+            void load();
+            return;
+          }
+        }
+      } catch {
+        // The Portal backend goes offline briefly during a restart.
+      }
+      if (controller.signal.aborted) return;
+      if (Date.now() >= deadline) {
+        setRestartOutcome('failed');
+        setRestartRequested(undefined);
+        return;
+      }
+      timer = setTimeout(() => void checkRestart(), 1000);
+    }
+    timer = setTimeout(() => void checkRestart(), 1000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [discovery, load, restartRequested]);
+
+  const outcome = restartOutcome ?? state?.restart?.state;
+
   async function save(patch: Record<string, unknown>): Promise<void | false> {
     if (!state?.canEdit || confirmation || restartRequested) return false;
+    setRestartOutcome(undefined);
     const edit = { expectedRevision: state.revision, patch };
     if (state.supportsApplyPreview) {
       const apply = await call<AdminSettingsApply>(
@@ -222,6 +306,24 @@ function SettingsSection({
         {!error && !state && <SettingsLoading />}
         {!error && state && (
           <>
+            {!restartRequested && outcome === 'applied' && (
+              <Alert
+                status="success"
+                title="The Portal restarted and the saved settings are active."
+              />
+            )}
+            {!restartRequested && outcome === 'rolled-back' && (
+              <Alert
+                status="warning"
+                title="The restart failed. The Portal restored the previous settings."
+              />
+            )}
+            {!restartRequested && outcome === 'failed' && (
+              <Alert
+                status="danger"
+                title="The restart could not be verified. Check the Portal terminal before retrying."
+              />
+            )}
             {restartRequested && (
               <div role="status">
                 <Alert
@@ -242,7 +344,7 @@ function SettingsSection({
               <Button
                 variant="secondary"
                 onPress={load}
-                isDisabled={restartRequested}
+                isDisabled={Boolean(restartRequested)}
               >
                 Reload section
               </Button>
@@ -267,7 +369,7 @@ function SettingsSection({
               ))}
             </ul>
             <fieldset
-              disabled={!state.canEdit || restartRequested}
+              disabled={!state.canEdit || Boolean(restartRequested)}
               style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
             >
               <Suspense fallback={<SettingsLoading />}>
@@ -297,7 +399,10 @@ function SettingsSection({
                 },
               );
               setState(current => current && { ...current, ...saved });
-              setRestartRequested(true);
+              setRestartRequested({
+                revision: saved.revision,
+                requiresSignIn: confirmation.requiresSignIn,
+              });
               setConfirmation(undefined);
             }}
           />

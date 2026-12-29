@@ -68,9 +68,13 @@ export const authModuleRhaapProvider = createBackendModule({
           }
           const environment =
             config.getOptionalString('auth.environment') ?? 'development';
+          const provider = readRhaapProviderConfig(config, authBaseUrl);
+          const sameTab = config.getOptionalBoolean(
+            'ansible.portal.authLifecycle.sameTab',
+          );
           const store = await openLifecycle(await database.getClient(), {
             environment,
-            provider: readRhaapProviderConfig(config, authBaseUrl),
+            provider,
             aapUrl: config.getOptionalString('ansible.rhaap.baseUrl'),
             aapCheckSSL:
               config.getOptionalBoolean('ansible.rhaap.checkSSL') ?? true,
@@ -87,6 +91,7 @@ export const authModuleRhaapProvider = createBackendModule({
             permissions,
             httpRouter,
             logger,
+            browserLogout: sameTab ? provider : undefined,
           });
           factory = lifecycleProvider(
             authenticator,
@@ -94,6 +99,7 @@ export const authModuleRhaapProvider = createBackendModule({
             environment,
             lifecycle,
             logger,
+            sameTab ? config.getString('app.baseUrl') : undefined,
           );
         }
         providers.registerProvider({ providerId: 'rhaap', factory });

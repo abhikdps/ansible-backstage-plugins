@@ -9,6 +9,11 @@ import {
 import { convertLegacyAppOptions } from '@backstage/core-compat-api';
 import { AppRootWrapperBlueprint } from '@backstage/plugin-app-react';
 import { SignInPage } from '@backstage/core-components';
+import {
+  configApiRef,
+  useApi,
+  type SignInPageProps,
+} from '@backstage/core-plugin-api';
 import { getThemes } from '@red-hat-developer-hub/backstage-plugin-theme';
 import portalPlugin from '@ansible/portal-core/alpha';
 import portalNavigation from '@ansible/portal-core/app-nav';
@@ -28,11 +33,30 @@ import { baseApis } from './baseApis';
 import { providers } from './identityProviders';
 import { optionalContributorLoader } from './composition';
 import { NativeGlobalHeader } from './components/GlobalHeader/NativeGlobalHeader';
-import { createAapProfileModule } from '@ansible/aap-app-auth';
+import {
+  createAapProfileModule,
+  SignInPage as AapSignInPage,
+} from '@ansible/aap-app-auth';
 
 function useRegistrationAccess() {
   const { isSuperuser, loading, error } = useIsSuperuser();
   return { allowed: isSuperuser && !error, loading };
+}
+
+function PortalSignInPage(props: SignInPageProps) {
+  const config = useApi(configApiRef);
+  if (config.getOptionalBoolean('ansible.portal.authLifecycle.enabled')) {
+    return <AapSignInPage {...props} />;
+  }
+  return (
+    <SignInPage
+      {...props}
+      align="center"
+      title="Select a sign-in method"
+      auto
+      providers={['guest', ...providers]}
+    />
+  );
 }
 
 /** Native source app: native contributors without registration side effects. */
@@ -40,17 +64,7 @@ export const portalNfsFeatures: (FrontendFeature | FrontendFeatureLoader)[] = [
   convertLegacyAppOptions({
     apis: baseApis.filter(factory => factory.api.id !== 'portal.operations'),
     themes: getThemes(),
-    components: {
-      SignInPage: props => (
-        <SignInPage
-          {...props}
-          align="center"
-          title="Select a sign-in method"
-          auto
-          providers={['guest', ...providers]}
-        />
-      ),
-    },
+    components: { SignInPage: PortalSignInPage },
   }),
   catalogPlugin,
   catalogImportPlugin,

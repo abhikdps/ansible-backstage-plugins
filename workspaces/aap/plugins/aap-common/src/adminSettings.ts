@@ -1,23 +1,48 @@
-import type { SettingsContribution } from '@ansible/portal-extension-common';
+import type {
+  SettingsContribution,
+  SetupSettingsSection,
+} from '@ansible/portal-extension-common';
 
-export const aapConnectionSettings: SettingsContribution = {
+const connectionFields = {
+  baseUrl: { type: 'string', title: 'AAP URL', format: 'uri' },
+  clientId: { type: 'string', title: 'OAuth client ID' },
+  token: { type: 'string', title: 'Service token' },
+  clientSecret: { type: 'string', title: 'OAuth client secret' },
+} as const;
+const connectionSection = {
   id: 'ansible.aap-connection',
   title: 'AAP connection',
   category: 'Connections',
+};
+
+export const aapConnectionSettings: SettingsContribution = {
+  ...connectionSection,
   getOperationId: 'ansible.aap-connection.read',
   saveOperationId: 'ansible.aap-connection.save',
   schema: {
     type: 'object',
-    properties: {
-      baseUrl: { type: 'string', title: 'AAP URL' },
-      clientId: { type: 'string', title: 'OAuth client ID' },
-      token: { type: 'string', title: 'Service token' },
-      clientSecret: { type: 'string', title: 'OAuth client secret' },
-    },
+    properties: connectionFields,
   },
   uiSchema: {
     token: { 'ui:widget': 'password' },
     clientSecret: { 'ui:widget': 'password' },
+  },
+};
+
+export const aapSetupSettings: SetupSettingsSection = {
+  ...connectionSection,
+  secretFields: ['token', 'clientSecret'],
+  schema: {
+    type: 'object',
+    required: Object.keys(connectionFields),
+    properties: {
+      ...connectionFields,
+      checkSSL: { type: 'boolean', title: 'Verify AAP API certificates' },
+      oauthCheckSSL: {
+        type: 'boolean',
+        title: 'Verify AAP OAuth token endpoint certificates',
+      },
+    },
   },
 };
 
@@ -26,6 +51,18 @@ export interface AapConnectionValues {
   token: string;
   clientId: string;
   clientSecret: string;
+}
+
+export type AapSetupConnection = AapConnectionValues & {
+  checkSSL?: boolean;
+  oauthCheckSSL?: boolean;
+};
+
+export function aapTlsPaths(environment: string) {
+  return {
+    checkSSL: 'ansible.rhaap.checkSSL',
+    oauthCheckSSL: `auth.providers.rhaap.${environment}.checkSSL`,
+  };
 }
 
 export function aapConnectionPaths(environment: string) {

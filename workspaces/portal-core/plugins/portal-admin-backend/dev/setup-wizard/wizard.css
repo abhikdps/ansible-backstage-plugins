@@ -1,0 +1,78 @@
+body {
+  margin: 0;
+  background: var(--bui-bg-app, #f5f6f7);
+  color: var(--bui-fg-primary, #151515);
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+}
+
+.setup-shell {
+  box-sizing: border-box;
+  max-width: 48rem;
+  margin: 3vh auto;
+  padding: clamp(1rem, 5vw, 3rem);
+  background: var(--bui-bg-surface-1, #fff);
+  border-radius: 0.75rem;
+}
+
+.setup-shell h1,
+.setup-shell h2,
+.setup-shell p {
+  margin: 0 0 0.8rem;
+}
+
+.setup-shell h2:focus {
+  outline: none;
+}
+
+.setup-shell fieldset {
+  min-width: 0;
+  border: 1px solid #babfc4;
+  border-radius: 0.5rem;
+  padding: 0.8rem;
+}
+
+.setup-shell .setup-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.setup-shell code {
+  overflow-wrap: anywhere;
+}
+
+.setup-note {
+  font-size: 0.9rem;
+}
+
+.setup-actions {
+  flex-wrap: wrap;
+}
+
+.setup-secret {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.setup-secret input {
+  min-width: 0;
+  padding: 0.5rem;
+  color: inherit;
+  background: inherit;
+  border: 1px solid #868b91;
+  border-radius: 0.3rem;
+  font: inherit;
+}
+
+.setup-review {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  gap: 0.25rem 0.75rem;
+}
+
+.setup-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

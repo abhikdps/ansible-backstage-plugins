@@ -14,6 +14,10 @@ import { databaseServiceFactory } from '@backstage/backend-defaults/database';
 import { httpAuthServiceFactory } from '@backstage/backend-defaults/httpAuth';
 import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
 import authBackend from '@backstage/plugin-auth-backend';
+import {
+  decodeOAuthState,
+  encodeOAuthState,
+} from '@backstage/plugin-auth-node';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import request from 'supertest';
 import { authModuleRhaapProvider } from '../module';
@@ -34,6 +38,7 @@ describe('Portal authentication lifecycle', () => {
   let allowEdit: boolean;
   let revokeFails: boolean;
   let revoked: boolean;
+  let acceptsLogoutReturn: boolean;
 
   beforeAll(async () => {
     fixture = createServer((req, res) => {
@@ -67,6 +72,17 @@ describe('Portal authentication lifecycle', () => {
         revoked = true;
         res.statusCode = revokeFails ? 503 : 200;
         res.end('{}');
+      } else if (req.url?.startsWith('/o/logout/?')) {
+        const url = new URL(req.url, aapUrl);
+        res.statusCode =
+          !req.headers.authorization &&
+          !req.headers.cookie &&
+          acceptsLogoutReturn &&
+          url.searchParams.get('client_id') === 'fixture-client' &&
+          url.searchParams.get('post_logout_redirect_uri') === `${origin}/`
+            ? 200
+            : 400;
+        res.end();
       } else {
         res.statusCode = 404;
         res.end('{}');
@@ -94,13 +110,14 @@ describe('Portal authentication lifecycle', () => {
     allowEdit = true;
     revokeFails = false;
     revoked = false;
+    acceptsLogoutReturn = false;
   });
 
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function boot(clientSecret = 'fixture-client-secret') {
+  async function boot(clientSecret = 'fixture-client-secret', sameTab = false) {
     const permissions = mockServices.permissions.mock();
     permissions.authorize.mockImplementation(async queries =>
       queries.map(query => ({
@@ -132,6 +149,7 @@ describe('Portal authentication lifecycle', () => {
               portal: {
                 authLifecycle: {
                   enabled: true,
+                  sameTab,
                   recoveryCredentialFile: credentialFile,
                 },
               },
@@ -286,6 +304,14 @@ describe('Portal authentication lifecycle', () => {
       const priorProof = callback.cookies
         .find(cookie => cookie.startsWith('portal-rhaap-handoff='))!
         .split(';')[0];
+      const priorRefresh = callback.cookies
+        .find(cookie => cookie.startsWith('rhaap-refresh-token='))!
+        .split(';')[0];
+      await browser
+        .get(`${path}/refresh?env=development`)
+        .set('Cookie', priorRefresh)
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .expect(401);
       await handoff(browser, callback.result.response.backstageIdentity.token)
         .set('Cookie', priorProof)
         .expect(403);
@@ -296,6 +322,132 @@ describe('Portal authentication lifecycle', () => {
       ).expect(204);
     } finally {
       await restarted.stop();
+    }
+  });
+
+  it('binds same-tab handoff to the interactive browser, refresh credential and issued identity', async () => {
+    const backend = await boot(undefined, true);
+    const returned = `${origin}/?aap-sign-in=returned`;
+    const failed = `${origin}/?aap-sign-in=failed`;
+    try {
+      const browser = request.agent(backend.server);
+      const start = await browser
+        .get(`${path}/start`)
+        .query({ env: 'development', origin })
+        .expect(302);
+      const oauthState = new URL(start.headers.location).searchParams.get(
+        'state',
+      )!;
+      const state = decodeOAuthState(oauthState);
+      expect(state).toMatchObject({ flow: 'redirect', redirectUrl: returned });
+      await browser
+        .get(`${path}/handler/frame`)
+        .query({
+          code: 'fixture-code',
+          state: encodeOAuthState({
+            ...state,
+            redirectUrl: 'https://unrelated.example.test/',
+          }),
+        })
+        .expect(302)
+        .expect('Location', failed);
+      await browser
+        .get(`${path}/handler/frame`)
+        .query({
+          state: oauthState,
+          error: 'access_denied',
+          error_description: 'private callback detail',
+        })
+        .expect(302)
+        .expect('Location', failed);
+
+      const callback = await browser
+        .get(`${path}/handler/frame`)
+        .query({ state: oauthState, code: 'fixture-code' })
+        .expect(302)
+        .expect('Location', returned);
+      const cookies = readCookies(callback);
+      expect(cookies).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^portal-rhaap-handoff=.*HttpOnly/),
+        ]),
+      );
+      const proofCookie = cookies
+        .find(cookie => cookie.startsWith('portal-rhaap-handoff='))!
+        .split(';')[0];
+      const refreshCookie = cookies
+        .find(cookie => cookie.startsWith('rhaap-refresh-token='))!
+        .split(';')[0];
+      const refresh = (agent: ReturnType<typeof request.agent>) =>
+        agent
+          .get(`${path}/refresh?env=development`)
+          .set('X-Requested-With', 'XMLHttpRequest');
+      await refresh(request.agent(backend.server))
+        .set('Cookie', refreshCookie)
+        .expect(401);
+      await refresh(request.agent(backend.server))
+        .set('Cookie', `${proofCookie}; rhaap-refresh-token=unrelated`)
+        .expect(401);
+      isAapSuperuser = false;
+      await refresh(browser).expect(401);
+      isAapSuperuser = true;
+      const current = await refresh(browser).expect(200);
+      const token = current.body.backstageIdentity.token;
+      await handoff(request.agent(backend.server), token).expect(403);
+      allowEdit = false;
+      await handoff(browser, token).expect(403);
+      allowEdit = true;
+      await handoff(browser, token).expect(204);
+      await handoff(browser, token).expect(403);
+      await browser.get(`${path}/lifecycle`).expect(200, {
+        ready: true,
+        recoveryAvailable: false,
+        recoveryClaimed: false,
+      });
+    } finally {
+      await backend.stop();
+    }
+  });
+
+  it('returns from supervised logout to the configured Portal only when AAP accepts its URL', async () => {
+    const backend = await boot(undefined, true);
+    try {
+      const response = await request(backend.server)
+        .get(`${path}/lifecycle/browser-logout`)
+        .query({
+          client_id: 'unrelated-client',
+          post_logout_redirect_uri: 'https://unrelated.example.test',
+        })
+        .expect(302)
+        .expect('Cache-Control', 'no-store')
+        .expect('Referrer-Policy', 'no-referrer');
+      const destination = new URL(response.headers.location);
+      expect(`${destination.origin}${destination.pathname}`).toBe(
+        `${aapUrl}/o/logout/`,
+      );
+      expect([...destination.searchParams]).toEqual([
+        ['client_id', 'fixture-client'],
+      ]);
+
+      acceptsLogoutReturn = true;
+      const registered = await request(backend.server)
+        .get(`${path}/lifecycle/browser-logout`)
+        .query({
+          client_id: 'unrelated-client',
+          post_logout_redirect_uri: 'https://unrelated.example.test',
+        })
+        .set('Cookie', 'portal-test-cookie=private')
+        .expect(302);
+      const withReturn = new URL(registered.headers.location);
+      expect(`${withReturn.origin}${withReturn.pathname}`).toBe(
+        `${aapUrl}/o/logout/`,
+      );
+      expect([...withReturn.searchParams]).toEqual([
+        ['client_id', 'fixture-client'],
+        ['post_logout_redirect_uri', `${origin}/`],
+      ]);
+    } finally {
+      await backend.stop();
     }
   });
 

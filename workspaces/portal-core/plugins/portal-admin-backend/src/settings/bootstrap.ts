@@ -18,12 +18,15 @@ import {
 import {
   requireSettingsDatabaseFile,
   hasCompleteAapConfig,
+  isLoopback,
   SETUP_PLUGIN_ID,
 } from '../setup/config';
 import { settingsKey } from './crypto';
 import { settingsOwners } from './owners';
 import { mountAdminSettings } from './adminRouter';
 import {
+  migrateSettings,
+  readLocalRestart,
   readRevision,
   readSelection,
   verifyRevision,
@@ -171,7 +174,10 @@ export const portalRootConfigFactory = createServiceFactory({
   factory: ({ boot }) => boot.config,
 });
 
-export function createRunningSettingsPlugin(boot: PortalBoot) {
+export function createRunningSettingsPlugin(
+  boot: PortalBoot,
+  localRestart = false,
+) {
   const { revision, sources, operatorSources } = boot;
   if (!revision || !operatorSources) {
     return undefined;
@@ -199,16 +205,27 @@ export function createRunningSettingsPlugin(boot: PortalBoot) {
           registry,
         }) {
           const db = await database.getClient();
+          await migrateSettings(db);
           let running = false;
           const status = express.Router();
-          status.get('/setup/status', (_request, response) => {
-            response
-              .set('Cache-Control', 'no-store')
-              .json(
-                running
-                  ? { state: 'running', revision }
-                  : { state: 'pending-restart' },
-              );
+          status.get('/setup/status', async (_request, response) => {
+            const restart = localRestart
+              ? await readLocalRestart(db)
+              : undefined;
+            response.set('Cache-Control', 'no-store').json(
+              running
+                ? {
+                    state: 'running',
+                    revision,
+                    ...(restart && {
+                      restart: {
+                        revision: restart.revision,
+                        state: restart.state,
+                      },
+                    }),
+                  }
+                : { state: 'pending-restart' },
+            );
           });
           router.addAuthPolicy({
             path: '/setup/status',
@@ -224,6 +241,7 @@ export function createRunningSettingsPlugin(boot: PortalBoot) {
               registry,
               operatorSources,
               logger,
+              localRestart,
               environment:
                 boot.config.getOptionalString('auth.environment') ??
                 'development',
@@ -246,7 +264,19 @@ export function createRunningSettingsPlugin(boot: PortalBoot) {
 export const verifyPortalSettings = createBackendFeatureLoader({
   deps: { boot: portalBootRef },
   *loader({ boot }) {
-    const feature = createRunningSettingsPlugin(boot);
+    const config = boot.config;
+    const localRestart =
+      !!boot.revision &&
+      process.env.PORTAL_SUPERVISED_RESTART === '1' &&
+      process.env.NODE_ENV !== 'production' &&
+      config.getOptionalBoolean('ansible.portal.onboarding.localDev') ===
+        true &&
+      isLoopback(config.getOptionalString('backend.listen.host') ?? '') &&
+      [
+        config.getString('app.baseUrl'),
+        config.getString('backend.baseUrl'),
+      ].every(url => isLoopback(new URL(url).hostname));
+    const feature = createRunningSettingsPlugin(boot, localRestart);
     if (feature) yield feature;
   },
 });

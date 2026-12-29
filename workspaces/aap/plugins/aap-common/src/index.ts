@@ -6,6 +6,8 @@ export * from './utils/nameFormatting';
 export {
   aapConnectionSettings,
   aapConnectionPaths,
+  aapSetupSettings,
+  aapTlsPaths,
   validAapConnection,
 } from './adminSettings';
-export type { AapConnectionValues } from './adminSettings';
+export type { AapConnectionValues, AapSetupConnection } from './adminSettings';

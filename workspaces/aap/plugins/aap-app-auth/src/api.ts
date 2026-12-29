@@ -35,11 +35,16 @@ export const AapAuthApi: ApiFactory<
   },
   factory: ({ discoveryApi, oauthRequestApi, configApi }) =>
     OAuth2.create({
-      // Handoff proof is bound to the identity returned by the interactive callback.
+      // The supervised host opts in to Backstage's redirect flow.
       configApi: configApi.getOptionalBoolean(
         'ansible.portal.authLifecycle.enabled',
       )
-        ? new ConfigReader({ enableExperimentalRedirectFlow: false })
+        ? new ConfigReader({
+            enableExperimentalRedirectFlow:
+              configApi.getOptionalBoolean(
+                'ansible.portal.authLifecycle.sameTab',
+              ) ?? false,
+          })
         : configApi,
       discoveryApi,
       oauthRequestApi,

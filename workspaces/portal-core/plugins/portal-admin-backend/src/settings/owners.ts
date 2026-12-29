@@ -7,6 +7,7 @@ import { ConfigReader, type Config } from '@backstage/config';
 import type { ConfigSourceData } from '@backstage/config-loader';
 import type { AdminSettingsState } from '@ansible/portal-extension-common';
 import type { SettingsDocument } from './store';
+import { readSetupManifests } from './setupManifests';
 
 function hasDeclaration(data: unknown, path: string) {
   let value = data;
@@ -28,6 +29,7 @@ export function settingsOwners(
     ? 'catalog.providers.content'
     : 'catalog.providers.rhaap';
   const repositoriesPath = pahRepositoryPath(root, environment);
+  const pahEnabledPath = `${root}.${environment}.sync.pahCollections.enabled`;
   const pahEnabled =
     operator.getOptionalBoolean(pahSettingsEnabledKey) ?? false;
 
@@ -45,20 +47,34 @@ export function settingsOwners(
   }
 
   function project(document: SettingsDocument): ConfigSourceData {
-    const { baseUrl, token, clientId, clientSecret } = document.aap;
+    const { baseUrl, token, clientId, clientSecret, checkSSL, oauthCheckSSL } =
+      document.aap;
     const values: ConfigSourceData = {
       context: 'portal-settings',
       data: {
-        ansible: { rhaap: { baseUrl, token } },
+        ansible: {
+          rhaap: {
+            baseUrl,
+            token,
+            ...(checkSSL !== undefined && { checkSSL }),
+          },
+        },
         auth: {
           providers: {
-            rhaap: { [environment]: { host: baseUrl, clientId, clientSecret } },
+            rhaap: {
+              [environment]: {
+                host: baseUrl,
+                clientId,
+                clientSecret,
+                ...(oauthCheckSSL !== undefined && { checkSSL: oauthCheckSSL }),
+              },
+            },
           },
         },
       },
     };
     const pah = document.pah;
-    if (pahEnabled && pah?.length) {
+    if (pahEnabled && (pah || document.pahSyncEnabled !== undefined)) {
       const owner = root === 'catalog.providers.content' ? 'content' : 'rhaap';
       values.data.catalog = {
         providers: {
@@ -66,13 +82,18 @@ export function settingsOwners(
             [environment]: {
               sync: {
                 pahCollections: {
-                  repositories: pah.map(({ name, frequency, timeout }) => ({
-                    name,
-                    schedule: {
-                      frequency: { minutes: frequency },
-                      timeout: { minutes: timeout },
-                    },
-                  })),
+                  ...(document.pahSyncEnabled !== undefined && {
+                    enabled: document.pahSyncEnabled,
+                  }),
+                  ...(pah && {
+                    repositories: pah.map(({ name, frequency, timeout }) => ({
+                      name,
+                      schedule: {
+                        frequency: { minutes: frequency },
+                        timeout: { minutes: timeout },
+                      },
+                    })),
+                  }),
                 },
               },
             },
@@ -99,12 +120,28 @@ export function settingsOwners(
       };
       values.data.catalog = { ...catalog, providers };
     }
+    const pluginSettings: Record<string, Record<string, unknown>> = {};
+    for (const manifest of readSetupManifests(operator).values()) {
+      const saved = document.setupContributions?.[manifest.id];
+      if (
+        saved?.version === manifest.version &&
+        !field([manifest.path]).locked
+      ) {
+        (pluginSettings[manifest.owner] ??= {})[manifest.configKey] =
+          saved.values;
+      }
+    }
+    if (Object.keys(pluginSettings).length) {
+      (values.data.ansible as Record<string, unknown>).pluginSettings =
+        pluginSettings;
+    }
     return values;
   }
 
   return {
     aapPaths: aapConnectionPaths(environment),
     repositoriesPath,
+    pahEnabledPath,
     pahEnabled,
     project,
     effective: (document: SettingsDocument): Config =>

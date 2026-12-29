@@ -28,7 +28,18 @@ import {
   verifyPortalSettings,
   withSettingsDatabase,
 } from './bootstrap';
-import { migrateSettings, saveSetupRevision, readSelection } from './store';
+import {
+  migrateSettings,
+  saveSetupRevision,
+  readLocalRestart,
+  readRevision,
+  readSelection,
+  rememberVerifiedSignIn,
+  restoreVerifiedSignIn,
+  saveAdminRevision,
+  transitionLocalRestart,
+  verifyRevision,
+} from './store';
 
 const initial = {
   baseUrl: 'https://aap.example.test',
@@ -43,15 +54,25 @@ it('applies both contributors across restarts and filters PAH when disabled', as
   await writeFile(databasePath, '', { mode: 0o600 });
   const key = randomBytes(32);
   const oldKey = process.env.BACKEND_SECRET;
+  const oldSupervised = process.env.PORTAL_SUPERVISED_RESTART;
   process.env.BACKEND_SECRET = key.toString('base64');
-  const configuration = (pah: boolean, fileOwned = false) => ({
+  const configuration = (
+    pah: boolean,
+    fileOwned = false,
+    supervised = false,
+  ) => ({
+    app: { baseUrl: 'http://127.0.0.1:3000' },
     permission: { enabled: true },
     ansible: {
-      portal: { settings: { enabled: true, pah: { enabled: pah } } },
+      portal: {
+        settings: { enabled: true, pah: { enabled: pah } },
+        onboarding: { localDev: supervised },
+      },
       ...(fileOwned && { rhaap: { baseUrl: 'https://operator.example.test' } }),
     },
     backend: {
       baseUrl: 'http://127.0.0.1:7007',
+      ...(supervised && { listen: { host: '127.0.0.1' } }),
       database: {
         client: 'better-sqlite3',
         connection: ':memory:',
@@ -101,11 +122,11 @@ it('applies both contributors across restarts and filters PAH when disabled', as
           : AuthorizeResult.DENY,
     })),
   );
-  const start = async (pah: boolean, fileOwned = false) => {
+  const start = async (pah: boolean, fileOwned = false, supervised = false) => {
     const boot = await loadPortalBoot(
       StaticConfigSource.create({
         context: 'operator.yaml',
-        data: configuration(pah, fileOwned),
+        data: configuration(pah, fileOwned, supervised),
       }),
       logger,
     );
@@ -315,9 +336,101 @@ it('applies both contributors across restarts and filters PAH when disabled', as
         readPahProviderConfigs(reopened.config),
       )[0].pahRepositories.map(repository => repository.name),
     ).toEqual(['validated', 'published']);
+
+    process.env.PORTAL_SUPERVISED_RESTART = '1';
+    const supervised = await start(true, false, true);
+    let candidate: string;
+    try {
+      const edit = {
+        expectedRevision: savedRevision,
+        patch: { clientId: 'updated-client' },
+      };
+      const operation = aapConnectionSettings.saveOperationId;
+      await supervised
+        .execute(`${operation}/preview`, {
+          expectedRevision: savedRevision,
+          patch: { baseUrl: 'https://new-gateway.example.test' },
+        })
+        .expect(400, {
+          message:
+            'Enter the service token and OAuth client secret for the new AAP gateway.',
+        });
+      await supervised.execute(`${operation}/preview`, edit).expect(200, {
+        mode: 'automatic-restart',
+        requiresSignIn: true,
+      });
+      await supervised.execute(operation, edit).expect(409);
+      const accepted = await supervised
+        .execute(operation, { ...edit, restartConfirmed: true })
+        .expect(200);
+      candidate = accepted.body.revision;
+      expect(accepted.body.restart).toEqual({
+        revision: candidate,
+        state: 'queued',
+      });
+      await supervised
+        .execute(operation, { ...edit, restartConfirmed: true })
+        .expect(409);
+      await supervised
+        .execute(pahRepositorySettings.saveOperationId, {
+          expectedRevision: candidate,
+          patch: { name: 'blocked', frequency: 10, timeout: 5 },
+        })
+        .expect(409);
+      await supervised.api.get('/api/portal-admin/setup/status').expect(200, {
+        state: 'running',
+        revision: savedRevision,
+        restart: { revision: candidate, state: 'queued' },
+      });
+    } finally {
+      await supervised.backend.stop();
+    }
+
+    await withSettingsDatabase(supervised.boot.config, logger, async db => {
+      const queued = (await readLocalRestart(db))!;
+      expect(queued.previousRevision).toBe(savedRevision);
+      await rememberVerifiedSignIn(db, savedRevision);
+      const starting = await transitionLocalRestart(db, queued, 'starting');
+      await expect(
+        transitionLocalRestart(db, queued, 'starting'),
+      ).rejects.toThrow('selection changed');
+      await expect(
+        transitionLocalRestart(db, starting, 'applied'),
+      ).rejects.toThrow('selection changed');
+      // The backend can succeed before the app fails its readiness check.
+      await verifyRevision(db, candidate);
+      const restoring = await transitionLocalRestart(db, starting, 'restoring');
+      expect((await readSelection(db)).selected_revision).toBe(savedRevision);
+      await expect(
+        transitionLocalRestart(db, restoring, 'rolled-back'),
+      ).rejects.toThrow('selection changed');
+      await verifyRevision(db, savedRevision);
+      await transitionLocalRestart(db, restoring, 'rolled-back');
+      const { document } = await readRevision(db, candidate, key);
+      const next = await db.transaction(transaction =>
+        saveAdminRevision(
+          transaction,
+          savedRevision,
+          'development',
+          document,
+          key,
+          true,
+        ),
+      );
+      const pending = (await readLocalRestart(db))!;
+      const applying = await transitionLocalRestart(db, pending, 'starting');
+      await verifyRevision(db, next);
+      await transitionLocalRestart(db, applying, 'applied');
+      await expect(restoreVerifiedSignIn(db)).resolves.toBe(savedRevision);
+      expect(await readLocalRestart(db)).toBeUndefined();
+      expect(document.aap.clientId).toBe('updated-client');
+    });
   } finally {
     if (oldKey === undefined) delete process.env.BACKEND_SECRET;
     else process.env.BACKEND_SECRET = oldKey;
+    if (oldSupervised === undefined)
+      delete process.env.PORTAL_SUPERVISED_RESTART;
+    else process.env.PORTAL_SUPERVISED_RESTART = oldSupervised;
     await rm(directory, { recursive: true, force: true });
   }
 });

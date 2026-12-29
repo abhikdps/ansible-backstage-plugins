@@ -87,6 +87,21 @@ export function setupPage(
   settings?: SetupPageSettings,
 ) {
   const wizard = settings?.enabled ? settings.wizard : undefined;
+  if (wizard?.localDev) {
+    return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Portal setup</title>
+    <link rel="stylesheet" href="${SETUP_PATH}/wizard.css">
+    <script defer src="${SETUP_PATH}/wizard.js"></script>
+  </head>
+  <body>
+    <div id="portal-setup" data-claimed="${active}" data-pending="${Boolean(settings?.pendingRestart)}" data-revision="${escapeHtml(settings?.revision ?? '')}" data-app-url="${escapeHtml(wizard.appUrl)}" data-message="${escapeHtml(message ?? '')}"></div>
+  </body>
+</html>`;
+  }
   let form = '';
   if (!settings?.pendingRestart) {
     if (!active) form = claimForm;

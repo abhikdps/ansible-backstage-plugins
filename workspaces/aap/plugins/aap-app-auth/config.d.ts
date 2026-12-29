@@ -24,6 +24,8 @@ export interface Config {
       authLifecycle?: {
         /** @visibility frontend */
         enabled?: boolean;
+        /** @visibility frontend */
+        sameTab?: boolean;
       };
     };
     rhaap?: {

@@ -4,6 +4,10 @@ export interface Config {
       authLifecycle?: {
         /** @visibility frontend */
         enabled?: boolean;
+        /** Use a same-tab sign-in redirect for the local Portal lifecycle.
+         * @visibility frontend
+         */
+        sameTab?: boolean;
         /** Absolute path to the operator-owned, expiring recovery credential file. */
         recoveryCredentialFile?: string;
       };

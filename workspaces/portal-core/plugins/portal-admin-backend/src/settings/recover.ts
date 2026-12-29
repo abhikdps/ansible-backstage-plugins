@@ -2,7 +2,7 @@ import { ConfigSources } from '@backstage/config-loader';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
 import { hasCompleteAapConfig } from '../setup/config';
 import { portalSettingsEnabled, withSettingsDatabase } from './bootstrap';
-import { recoverSettings } from './store';
+import { migrateSettings, recoverSettings } from './store';
 
 async function main() {
   const action = process.env.PORTAL_SETTINGS_RECOVERY;
@@ -35,9 +35,10 @@ async function main() {
   const logger = WinstonLogger.create({
     meta: { service: 'portal-settings-recovery' },
   });
-  await withSettingsDatabase(config, logger, db =>
-    recoverSettings(db, action, hasCompleteAapConfig(config)),
-  );
+  await withSettingsDatabase(config, logger, async db => {
+    await migrateSettings(db);
+    await recoverSettings(db, action, hasCompleteAapConfig(config));
+  });
   logger.info('Portal settings recovery selection saved. Restart the backend.');
 }
 

@@ -1,6 +1,7 @@
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
+const { createRequire } = require('node:module');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -40,6 +41,14 @@ const writePrivate = (file, data) =>
 const writeJson = (file, data) =>
   writePrivate(file, `${JSON.stringify(data, null, 2)}\n`);
 
+async function profileAuthDatabase(directory) {
+  const filename = 'auth.sqlite';
+  await writePrivate(path.join(directory, filename), '').catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  return { connection: { directory, filename } };
+}
+
 async function createProfile(appPort, backendPort) {
   const directory = await fs.mkdtemp(path.join(tmpdir(), 'portal-fresh-'));
   const appUrl = `http://${host}:${appPort}`;
@@ -68,6 +77,7 @@ async function createProfile(appPort, backendPort) {
           'portal-admin': {
             connection: { directory, filename: 'portal-admin.sqlite' },
           },
+          auth: await profileAuthDatabase(directory),
         },
       },
     },
@@ -118,6 +128,12 @@ async function resumeProfile(location) {
   const configFile = path.join(directory, 'app-config.json');
   const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
   const packages = config.app?.packages;
+  let changed = false;
+  const databases = (config.backend.database.plugin ??= {});
+  if (databases.auth === undefined) {
+    databases.auth = await profileAuthDatabase(directory);
+    changed = true;
+  }
   // Remove the exact discovery override written by the original launcher.
   if (
     Array.isArray(packages?.include) &&
@@ -125,6 +141,9 @@ async function resumeProfile(location) {
     Object.keys(packages).length === 1
   ) {
     delete config.app.packages;
+    changed = true;
+  }
+  if (changed) {
     const replacement = `${configFile}.${randomBytes(6).toString('hex')}`;
     try {
       await writeJson(replacement, config);
@@ -152,10 +171,7 @@ function startPortal(profile) {
       path.join(repo, 'node_modules/.bin/backstage-cli'),
       'repo',
       'start',
-      '--config',
-      path.join(repo, 'app-config.yaml'),
-      '--config',
-      path.join(profile.directory, 'app-config.json'),
+      ...profileConfigs(profile).flatMap(file => ['--config', file]),
     ],
     {
       cwd: repo,
@@ -167,6 +183,9 @@ function startPortal(profile) {
         NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --no-node-snapshot`,
         BACKEND_SECRET: profile.backendSecret,
         AUTH_SIGNING_KEY: profile.signingKey,
+        PORTAL_SUPERVISED_RESTART: '1',
+        APP_CONFIG_ansible_portal_authLifecycle_enabled: 'true',
+        APP_CONFIG_ansible_portal_authLifecycle_sameTab: 'true',
       },
     },
   );
@@ -184,26 +203,38 @@ function startPortal(profile) {
   return portal;
 }
 
+function profileConfigs(profile) {
+  return [
+    path.join(repo, 'app-config.yaml'),
+    path.join(profile.directory, 'app-config.json'),
+  ];
+}
+
 function signalGroup(pid, signal) {
   if (!pid) return false;
   try {
     process.kill(-pid, signal);
     return true;
   } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
-    return false;
+    if (error.code === 'ESRCH' || (signal === 0 && error.code === 'EPERM'))
+      return false;
+    throw error;
   }
 }
 
 async function stopPortal(portal) {
   if (!portal) return;
-  signalGroup(portal.pid, 'SIGTERM');
+  if (signalGroup(portal.pid, 0)) signalGroup(portal.pid, 'SIGTERM');
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (!signalGroup(portal.pid, 0)) break;
     await delay(100);
   }
-  signalGroup(portal.pid, 'SIGKILL');
-  await portal.done;
+  if (signalGroup(portal.pid, 0)) signalGroup(portal.pid, 'SIGKILL');
+  const exited = await Promise.race([
+    portal.done.then(() => true),
+    delay(5000, false, { ref: false }),
+  ]);
+  if (!exited) throw new Error('The local Portal processes did not stop.');
 }
 
 async function probe(url, signal, read) {
@@ -232,7 +263,7 @@ async function waitFor(portal, signal, check, description, timeout = Infinity) {
   throw new Error(`Timed out waiting for ${description}.`);
 }
 
-async function run(profile) {
+async function run(profile, supervisor, restoreSignIn) {
   const interruption = new AbortController();
   const { signal } = interruption;
   const interrupt = () => interruption.abort();
@@ -240,7 +271,8 @@ async function run(profile) {
   process.on('SIGTERM', interrupt);
   let portal;
   const appUrl = `http://${host}:${profile.appPort}/`;
-  const wizardUrl = `http://${host}:${profile.backendPort}${setupPath}`;
+  const backendUrl = `http://${host}:${profile.backendPort}`;
+  const wizardUrl = `${backendUrl}${setupPath}`;
   const status = () => probe(`${wizardUrl}/status`, signal, res => res.json());
   const frontend = () =>
     probe(appUrl, signal, async res => {
@@ -248,8 +280,83 @@ async function run(profile) {
       return true;
     });
 
-  try {
+  const waitForFrontend = () =>
+    waitFor(portal, signal, frontend, 'the Portal frontend', startupTimeout);
+
+  async function startRevision(revision) {
+    signal.throwIfAborted();
     await checkPorts(profile.appPort, profile.backendPort);
+    portal = startPortal(profile);
+    const current = await waitFor(
+      portal,
+      signal,
+      async () => {
+        const running = await status();
+        return running?.state === 'running' &&
+          running.revision === revision &&
+          (await frontend())
+          ? running
+          : undefined;
+      },
+      `revision ${revision}`,
+      startupTimeout,
+    );
+    return current.revision;
+  }
+
+  async function restore(restart) {
+    console.log(
+      `Restoring previous Portal revision ${restart.previousRevision}.`,
+    );
+    try {
+      const revision = await startRevision(restart.previousRevision);
+      await supervisor.transition(restart, 'rolled-back');
+      console.log(`Portal rollback complete: ${revision}.`);
+      return revision;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      await supervisor.transition(restart, 'failed');
+      throw new Error(
+        `The previous revision could not start. Use the local offline recovery instructions. ${error.message}`,
+      );
+    }
+  }
+
+  async function activate(queued) {
+    await delay(Math.max(0, queued.startAfter - Date.now()), undefined, {
+      signal,
+    });
+    const restart = await supervisor.transition(queued, 'starting');
+    console.log(
+      `Restarting the local Portal for revision ${restart.revision}.`,
+    );
+    await stopPortal(portal);
+    portal = undefined;
+    try {
+      const revision = await startRevision(restart.revision);
+      await supervisor.transition(restart, 'applied');
+      console.log(`Portal revision ${revision} is running.`);
+      return revision;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      console.error(
+        `The candidate revision ${restart.revision} failed to start. ${error.message}`,
+      );
+      await stopPortal(portal);
+      portal = undefined;
+      return restore(await supervisor.transition(restart, 'restoring'));
+    }
+  }
+
+  async function startProfile() {
+    const pending = await supervisor.read();
+    if (pending?.state === 'queued') return activate(pending);
+    if (pending?.state === 'starting') {
+      console.log('Recovering an interrupted Portal restart.');
+      return restore(await supervisor.transition(pending, 'restoring'));
+    }
+    if (pending?.state === 'restoring') return restore(pending);
+
     portal = startPortal(profile);
     const initial = await waitFor(
       portal,
@@ -288,35 +395,41 @@ async function run(profile) {
 
       console.log(`Restarting the local Portal for revision ${revision}.`);
       await stopPortal(portal);
-      signal.throwIfAborted();
-      portal = startPortal(profile);
-      await waitFor(
-        portal,
-        signal,
-        async () => {
-          const current = await status();
-          return current?.state === 'running' && current.revision === revision;
-        },
-        `revision ${revision}`,
-        startupTimeout,
+      portal = undefined;
+      return startRevision(revision);
+    }
+    await waitForFrontend();
+    return initial.revision;
+  }
+
+  try {
+    await checkPorts(profile.appPort, profile.backendPort);
+    if (restoreSignIn) {
+      const revision = await supervisor.restoreSignIn();
+      console.log(
+        `Restoring revision ${revision} with a verified AAP sign-in.`,
       );
     }
-    await waitFor(
-      portal,
-      signal,
-      frontend,
-      'the Portal frontend',
-      startupTimeout,
-    );
+    let running = await startProfile();
     console.log(`Portal ready: ${appUrl}`);
-    await new Promise(resolve => {
-      if (signal.aborted) resolve();
-      else {
-        signal.addEventListener('abort', resolve, { once: true });
-        portal.done.then(resolve);
+    let remembered;
+    while (!signal.aborted) {
+      if (portal.exit) throw new Error(portal.exit);
+      if (running && running !== remembered) {
+        const auth = await probe(
+          `${backendUrl}/api/auth/rhaap/lifecycle`,
+          signal,
+          res => res.json(),
+        );
+        if (auth?.ready) {
+          await supervisor.rememberSignIn(running);
+          remembered = running;
+        }
       }
-    });
-    if (!signal.aborted) throw new Error(portal.exit);
+      const restart = await supervisor.read();
+      if (restart?.state === 'queued') running = await activate(restart);
+      await delay(500, undefined, { signal });
+    }
   } catch (error) {
     if (!signal.aborted) throw error;
   } finally {
@@ -332,18 +445,25 @@ async function main() {
       'app-port': { type: 'string' },
       'backend-port': { type: 'string' },
       resume: { type: 'string' },
+      'restore-aap-sign-in': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
     console.log(
-      'yarn start:fresh [--app-port PORT] [--backend-port PORT]\nyarn start:fresh --resume PROFILE_DIRECTORY',
+      'yarn start:fresh [--app-port PORT] [--backend-port PORT]\nyarn start:fresh --resume PROFILE_DIRECTORY [--restore-aap-sign-in]',
     );
     return;
   }
   if (values.resume && (values['app-port'] || values['backend-port'])) {
     throw new Error('A resumed profile uses its original ports.');
   }
+  if (values['restore-aap-sign-in'] && !values.resume) {
+    throw new Error(
+      'Restore a verified sign-in with --resume PROFILE_DIRECTORY.',
+    );
+  }
+  await require('../workspaces/portal-core/plugins/portal-admin-backend/scripts/build-wizard.cjs')();
   const profile = values.resume
     ? await resumeProfile(values.resume)
     : await createProfile(
@@ -352,7 +472,17 @@ async function main() {
       );
   console.log(`Local profile: ${profile.directory}`);
   try {
-    await run(profile);
+    const backendRequire = createRequire(
+      path.join(repo, 'workspaces/portal-core/packages/backend/package.json'),
+    );
+    const { withLocalSupervisor } = backendRequire('jiti').createJiti(
+      __filename,
+    )(
+      '../workspaces/portal-core/plugins/portal-admin-backend/src/settings/localSupervisor.ts',
+    );
+    await withLocalSupervisor(profileConfigs(profile), supervisor =>
+      run(profile, supervisor, values['restore-aap-sign-in']),
+    );
   } finally {
     console.log(
       `Profile kept at ${profile.directory}\nResume: yarn start:fresh --resume ${JSON.stringify(profile.directory)}`,

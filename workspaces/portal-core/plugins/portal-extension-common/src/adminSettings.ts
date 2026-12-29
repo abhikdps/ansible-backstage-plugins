@@ -15,6 +15,7 @@ export interface AdminSettingsState {
   pendingRestart: boolean;
   canEdit: boolean;
   supportsApplyPreview?: boolean;
+  restart?: AdminSettingsRestart;
   values: Record<string, unknown>;
   fields: Record<
     string,
@@ -26,6 +27,17 @@ export interface AdminSettingsState {
   >;
 }
 
+export type AdminSettingsRestart = {
+  revision: string;
+  state:
+    | 'queued'
+    | 'starting'
+    | 'restoring'
+    | 'applied'
+    | 'rolled-back'
+    | 'failed';
+};
+
 export type AdminSettingsApply =
   | { mode: 'none' | 'live' | 'manual-restart' }
   | { mode: 'automatic-restart'; requiresSignIn?: boolean };
@@ -33,4 +45,5 @@ export type AdminSettingsApply =
 export interface AdminSettingsSaved {
   revision: string;
   pendingRestart: boolean;
+  restart?: AdminSettingsRestart;
 }

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,10 +12,21 @@ import {
   StaticConfigSource,
 } from '@backstage/config-loader';
 import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
-import { createServiceFactory } from '@backstage/backend-plugin-api';
+import {
+  coreServices,
+  createBackendPlugin,
+  createServiceFactory,
+} from '@backstage/backend-plugin-api';
+import { generateTlsTestFixtures } from '@ansible/automation-content-common/testing-tls';
+import { readPahProviderConfigs } from '@ansible/backstage-plugin-catalog-backend-module-content';
+import {
+  CATALOG_PROVIDERS_CONTENT,
+  runWithCatalogProvidersConfigRoot,
+} from '@ansible/backstage-plugin-catalog-backend-module-content/catalogConfiguration';
 import request from 'supertest';
 import portalAdmin from '../index';
 import { readLocalSetup, SETUP_PATH } from './config';
+import { setupForms } from './contributions';
 import {
   loadPortalBoot,
   portalBootRef,
@@ -110,13 +122,17 @@ it('keeps complete existing configuration on the normal composition', async () =
 
 it.each([false, true])('AAP discovery and restart (local: %s)', verifyAapSetup);
 
+/* eslint-disable jest/no-conditional-expect -- Both profiles run through it.each and have distinct setup behavior. */
 async function verifyAapSetup(localDev: boolean) {
   const { config, directory, token } = await fixture(true);
   const logger = mockServices.logger.mock();
   const originalKey = process.env.BACKEND_SECRET;
   process.env.BACKEND_SECRET = randomBytes(32).toString('base64');
   let queries = 0;
-  const aap = createServer((req, res) => {
+  const aap = localDev
+    ? createTlsServer(generateTlsTestFixtures().untrustedServer)
+    : createServer();
+  aap.on('request', (req, res) => {
     queries += 1;
     expect(req.url).toBe('/api/gateway/v1/organizations/?page_size=100');
     res.setHeader('Content-Type', 'application/json');
@@ -147,17 +163,46 @@ async function verifyAapSetup(localDev: boolean) {
       throw new Error('AAP fixture is unavailable.');
     const connection = {
       ...candidate,
-      baseUrl: `http://127.0.0.1:${address.port}`,
+      baseUrl: `${localDev ? 'https' : 'http'}://127.0.0.1:${address.port}`,
+      ...(localDev && { checkSSL: false, oauthCheckSSL: true }),
+    };
+    const owner = {
+      id: 'fixture.settings',
+      owner: 'fixture',
+      configKey: 'settings',
+      version: 1,
+      title: 'Fixture settings',
+      category: 'Other',
+      schema: {
+        type: 'object',
+        properties: { enabled: { type: 'boolean', title: 'Enabled' } },
+        required: ['enabled'],
+      },
+    };
+    const contributions = {
+      'automation-content.pah-repository': {
+        enabled: true,
+        repositories: [{ name: 'validated', frequency: 60, timeout: 15 }],
+      },
+      [owner.id]: { enabled: true },
     };
     const data = {
       ...config,
+      ...(localDev && {
+        catalog: { providers: { content: { development: {} } } },
+      }),
       ansible: {
         portal: {
           ...config.ansible.portal,
+          settings: { enabled: true, pah: { enabled: localDev } },
           onboarding: {
             ...config.ansible.portal.onboarding,
             ...(localDev
-              ? { localDev }
+              ? {
+                  localDev,
+                  allowUnverifiedAapTls: true,
+                  contributions: [owner],
+                }
               : { allowedAapUrls: [connection.baseUrl] }),
           },
         },
@@ -174,6 +219,10 @@ async function verifyAapSetup(localDev: boolean) {
       .expect(200, { state: 'setup' });
     if (localDev) {
       await api.get(SETUP_PATH).set('Host', 'outside.example.test').expect(403);
+      await api
+        .get(`${SETUP_PATH}/contributions`)
+        .set(localHeaders)
+        .expect(401);
     }
     await api
       .post(`${SETUP_PATH}/discover`)
@@ -186,18 +235,53 @@ async function verifyAapSetup(localDev: boolean) {
       .send({ token })
       .expect(200);
     const cookie = claim.headers['set-cookie'][0].split(';')[0];
-    await api
+    const page = await api
       .get(SETUP_PATH)
       .set('Host', localHeaders.Host)
       .set('Cookie', cookie)
       .expect(200)
-      .expect('Content-Type', /html/)
-      .expect(localDev ? /Save and restart/ : /Save settings for restart/)
-      .expect(/Connect to AAP/)
-      .expect(/Confirm the portal URL/)
-      .expect(/Select AAP organizations/)
-      .expect(/Apply and test/);
-    const discover = (value: typeof candidate) =>
+      .expect('Content-Type', /html/);
+    if (localDev) {
+      expect(page.text).toContain('id="portal-setup"');
+      const catalog = await api
+        .get(`${SETUP_PATH}/contributions`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(
+        catalog.body.sections.map((section: { id: string }) => section.id),
+      ).toEqual([
+        'ansible.aap-connection',
+        'automation-content.pah-repository',
+        owner.id,
+      ]);
+      expect(catalog.body.sections[0].values).toEqual({
+        checkSSL: true,
+        oauthCheckSSL: true,
+      });
+      expect(catalog.body.sections[0].locked).toEqual({});
+      await api
+        .post(`${SETUP_PATH}/review`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .send({ contributions: { [owner.id]: { path: 'backend.baseUrl' } } })
+        .expect(400);
+      await api
+        .post(`${SETUP_PATH}/review`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .send({ contributions: { 'unregistered.settings': { enabled: true } } })
+        .expect(400);
+      await api
+        .post(`${SETUP_PATH}/review`)
+        .set(localHeaders)
+        .set('Cookie', cookie)
+        .send({ contributions })
+        .expect(200, { valid: true });
+    } else {
+      expect(page.text).toMatch(/Save settings for restart/);
+    }
+    const discover = (value: typeof connection) =>
       api
         .post(`${SETUP_PATH}/discover`)
         .set(localHeaders)
@@ -212,6 +296,15 @@ async function verifyAapSetup(localDev: boolean) {
       await discover(candidate).expect(422);
     }
     expect(queries).toBe(0);
+    if (localDev) {
+      // The OAuth choice does not disable verification for the service API.
+      await discover({
+        ...connection,
+        checkSSL: true,
+        oauthCheckSSL: false,
+      }).expect(422);
+      expect(queries).toBe(0);
+    }
     await discover({ ...connection, token: 'invalid' }).expect(422);
     const discovered = await discover(connection).expect(200);
     expect(discovered.body.organizations).toEqual([
@@ -228,6 +321,7 @@ async function verifyAapSetup(localDev: boolean) {
           baseUrl,
           organizations,
           expectedRevision: null,
+          ...(localDev && { contributions }),
         });
     const before = queries;
     await apply([1], `${connection.baseUrl}/different-gateway`).expect(422);
@@ -262,6 +356,41 @@ async function verifyAapSetup(localDev: boolean) {
       ),
     ).toBe(true);
     expect(boot.projection?.data).not.toHaveProperty('backend');
+    if (localDev) {
+      expect(boot.config.getBoolean('ansible.rhaap.checkSSL')).toBe(false);
+      expect(
+        boot.config.getBoolean('auth.providers.rhaap.development.checkSSL'),
+      ).toBe(true);
+      const [pah] = runWithCatalogProvidersConfigRoot(
+        CATALOG_PROVIDERS_CONTENT,
+        () => readPahProviderConfigs(boot.config),
+      );
+      expect(pah.pahRepositories).toEqual([
+        expect.objectContaining({
+          name: 'validated',
+          schedule: expect.objectContaining({
+            frequency: { minutes: 60 },
+            timeout: { minutes: 15 },
+          }),
+        }),
+      ]);
+    }
+    const observed = jest.fn();
+    const fixturePlugin = createBackendPlugin({
+      pluginId: 'setup-fixture',
+      register(env) {
+        env.registerInit({
+          deps: { rootConfig: coreServices.rootConfig },
+          async init({ rootConfig }) {
+            observed(
+              rootConfig.getBoolean(
+                'ansible.pluginSettings.fixture.settings.enabled',
+              ),
+            );
+          },
+        });
+      },
+    });
     restarted = await startTestBackend({
       features: [
         createServiceFactory({
@@ -270,12 +399,14 @@ async function verifyAapSetup(localDev: boolean) {
           factory: () => boot,
         }),
         verifyPortalSettings,
+        ...(localDev ? [fixturePlugin] : []),
         mockServices.rootConfig.factory({ data: boot.config.get() }),
       ],
     });
     await request(restarted.server)
       .get(`${SETUP_PATH}/status`)
       .expect(200, { state: 'running', revision });
+    if (localDev) expect(observed).toHaveBeenCalledWith(true);
   } finally {
     await restarted?.stop();
     await fresh?.stop();
@@ -285,6 +416,61 @@ async function verifyAapSetup(localDev: boolean) {
     else process.env.BACKEND_SECRET = originalKey;
   }
 }
+/* eslint-enable jest/no-conditional-expect */
+
+it('enforces operator locks on setup TLS and PAH values and ignores disabled owners', () => {
+  const forms = setupForms(
+    new ConfigReader({
+      ansible: {
+        rhaap: { checkSSL: true },
+        portal: {
+          settings: { pah: { enabled: true } },
+          onboarding: {
+            allowUnverifiedAapTls: true,
+            contributions: [{ enabled: false }],
+          },
+        },
+      },
+      auth: { providers: { rhaap: { development: { checkSSL: false } } } },
+      catalog: {
+        providers: {
+          content: {
+            development: {
+              sync: { pahCollections: { repositories: [], enabled: false } },
+            },
+          },
+        },
+      },
+    }),
+    'development',
+    true,
+  );
+  const [aap, pah] = forms.sections;
+  expect(forms.sections).toHaveLength(2);
+  expect(aap.values).toEqual({ checkSSL: true, oauthCheckSSL: false });
+  expect(aap.locked).toEqual({
+    checkSSL: expect.any(String),
+    oauthCheckSSL: expect.any(String),
+  });
+  expect(() => forms.resolveConnection(candidate, { checkSSL: false })).toThrow(
+    'controlled by deployment policy',
+  );
+  expect(() =>
+    forms.resolveConnection(candidate, { oauthCheckSSL: true }),
+  ).toThrow('controlled by deployment policy');
+  expect(pah.locked).toEqual({
+    enabled: expect.any(String),
+    repositories: expect.any(String),
+  });
+  expect(() => forms.validateDraft({ [pah.id]: { enabled: true } })).toThrow(
+    'Check the editable fields',
+  );
+  expect(() =>
+    forms.validateDraft({
+      [pah.id]: { repositories: [{ name: 'new', frequency: 60, timeout: 10 }] },
+    }),
+  ).toThrow('Check the editable fields');
+});
 
 it('closes setup when existing AAP configuration is partial or intent is missing', async () => {
   const onboarding = { enabled: true, freshInstall: true };

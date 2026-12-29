@@ -1,7 +1,9 @@
 import {
   coreServices,
   createBackendPlugin,
+  resolvePackagePath,
 } from '@backstage/backend-plugin-api';
+import type { AapSetupConnection } from '@ansible/aap-common';
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
 import {
@@ -28,6 +30,11 @@ import {
   selectOrganizations,
 } from './discovery';
 import { wizardScript } from './wizardScript';
+import {
+  connectionFingerprint,
+  InvalidSetupSettings,
+  setupForms,
+} from './contributions';
 
 const cookieName = 'portal-setup-session';
 
@@ -114,10 +121,27 @@ export function createSetupPlugin(setup: LocalSetup) {
           const environment =
             config.getOptionalString('auth.environment') ?? 'development';
           const wizard = enabled ? setup.wizard : undefined;
+          const forms = wizard?.localDev
+            ? setupForms(config, environment, true)
+            : undefined;
           const settings = { enabled, wizard };
           const policy = organizationPolicy(config, environment);
           const expectedHost = new URL(setup.origin).host;
-          let checkedTarget: { session: string; url: string } | undefined;
+          let checkedConnection:
+            | { session: string; fingerprint: string }
+            | undefined;
+          function connectionFrom(
+            body: Record<string, unknown>,
+          ): AapSetupConnection {
+            const { baseUrl, token, clientId, clientSecret } = body;
+            const connection = {
+              baseUrl,
+              token,
+              clientId,
+              clientSecret,
+            } as AapSetupConnection;
+            return forms?.resolveConnection(connection, body) ?? connection;
+          }
           const pendingMessage = wizard?.localDev
             ? 'Settings saved. Restarting the local Portal…'
             : 'Settings saved. Restart the backend to load the revision.';
@@ -173,7 +197,19 @@ export function createSetupPlugin(setup: LocalSetup) {
                 }),
             });
           });
-          if (wizard) {
+          if (forms) {
+            for (const asset of ['wizard.js', 'wizard.css']) {
+              router.get(`/setup/${asset}`, (_request, response) => {
+                response.sendFile(
+                  resolvePackagePath(
+                    '@ansible/portal-admin-backend',
+                    'dist/setup-wizard',
+                    asset,
+                  ),
+                );
+              });
+            }
+          } else if (wizard) {
             router.get('/setup/wizard.js', (_request, response) =>
               response.type('js').send(wizardScript),
             );
@@ -268,6 +304,27 @@ export function createSetupPlugin(setup: LocalSetup) {
             }
             next();
           };
+          if (forms && wizard) {
+            router.get(
+              '/setup/contributions',
+              requireSession,
+              (_request, response) => {
+                response.json({
+                  sections: forms.sections,
+                  appUrl: wizard.appUrl,
+                  callbackUrl: wizard.callbackUrl,
+                });
+              },
+            );
+            router.post(
+              '/setup/review',
+              requireSession,
+              (request, response) => {
+                forms.validateDraft(request.body?.contributions);
+                response.json({ valid: true });
+              },
+            );
+          }
           router.post(
             '/setup/validate',
             requireSession,
@@ -296,16 +353,17 @@ export function createSetupPlugin(setup: LocalSetup) {
                   reply(request, response, 400, true, invalid, settings);
                   return;
                 }
+                const connection = connectionFrom(request.body);
                 try {
-                  const target = canonicalBase(request.body.baseUrl);
+                  const target = canonicalBase(connection.baseUrl);
                   const organizations = await discoverOrganizations(
-                    request.body,
+                    connection,
                     wizard.localDev ? [target] : wizard.allowedAapUrls,
                   );
                   if (wizard.localDev) {
-                    checkedTarget = {
+                    checkedConnection = {
                       session: getSession(request),
-                      url: target,
+                      fingerprint: connectionFingerprint(connection),
                     };
                   }
                   response.json({ organizations, policy });
@@ -337,13 +395,7 @@ export function createSetupPlugin(setup: LocalSetup) {
                   reply(request, response, 400, true, error, settings);
                   return;
                 }
-                const {
-                  baseUrl,
-                  token,
-                  clientId,
-                  clientSecret,
-                  expectedRevision,
-                } = request.body;
+                const { expectedRevision } = request.body;
                 if (expectedRevision !== null && expectedRevision !== '') {
                   reply(
                     request,
@@ -355,14 +407,18 @@ export function createSetupPlugin(setup: LocalSetup) {
                   );
                   return;
                 }
-                const candidate = { baseUrl, token, clientId, clientSecret };
+                const candidate = connectionFrom(request.body);
+                const contributions = forms?.validateDraft(
+                  request.body.contributions,
+                );
                 let identity: ReturnType<typeof selectOrganizations>;
                 if (wizard) {
-                  const target = canonicalBase(baseUrl);
+                  const target = canonicalBase(candidate.baseUrl);
                   if (
                     wizard.localDev &&
-                    (checkedTarget?.session !== getSession(request) ||
-                      checkedTarget.url !== target)
+                    (checkedConnection?.session !== getSession(request) ||
+                      checkedConnection.fingerprint !==
+                        connectionFingerprint(candidate))
                   ) {
                     reply(
                       request,
@@ -417,6 +473,7 @@ export function createSetupPlugin(setup: LocalSetup) {
                         candidate,
                         key,
                         identity,
+                        contributions,
                       ),
                   );
                   if (!revision) {
@@ -472,6 +529,10 @@ export function createSetupPlugin(setup: LocalSetup) {
             response,
             _next,
           ) => {
+            if (error instanceof InvalidSetupSettings) {
+              reply(request, response, 400, true, error.message, settings);
+              return;
+            }
             const status = [400, 413].includes(error.status)
               ? error.status
               : 500;

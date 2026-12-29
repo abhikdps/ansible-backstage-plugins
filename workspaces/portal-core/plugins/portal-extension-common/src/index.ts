@@ -57,6 +57,14 @@ export {
 } from './adminSettings';
 export type {
   AdminSettingsApply,
+  AdminSettingsRestart,
   AdminSettingsState,
   AdminSettingsSaved,
 } from './adminSettings';
+export type {
+  SetupSettingField,
+  SetupSettingsForm,
+  SetupSettingsManifest,
+  SetupSettingsSchema,
+  SetupSettingsSection,
+} from './setupSettings';
