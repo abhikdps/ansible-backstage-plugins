@@ -10,6 +10,16 @@ export interface Config {
          * @visibility frontend
          */
         enabled?: boolean;
+        cli?: {
+          /** Explicit section grants for restricted Backstage external credentials. */
+          serviceAccounts?: Array<{
+            /** Exact external Backstage subject including its external: prefix. */
+            subject: string;
+            sections: string[];
+            /** Permit plan, apply, and clear in addition to reads. Defaults to false. */
+            edit?: boolean;
+          }>;
+        };
       };
       onboarding?: {
         /** Enable the local portal setup flow.

@@ -13,6 +13,13 @@ export type SettingsDocument = SettingsRevision;
 
 const revisions = 'portal_config_revisions';
 const selection = 'portal_config_selection';
+const audit = 'portal_config_audit';
+
+type SettingsChange = {
+  actor: string;
+  action: string;
+  sections?: readonly string[];
+};
 
 export type SettingsSelection = {
   mode: 'setup' | 'revision' | 'file';
@@ -47,13 +54,32 @@ export class SettingsConflict extends Error {}
 export async function migrateSettings(db: SettingsDb) {
   const migration = '001_create_portal_settings_revisions';
   const restartMigration = '002_local_settings_restart';
+  const auditMigration = '003_settings_audit';
   await db.migrate.latest({
     tableName: 'portal_settings_migrations',
     migrationSource: {
-      getMigrations: async () => [migration, restartMigration],
+      getMigrations: async () => [migration, restartMigration, auditMigration],
       getMigrationName: name => String(name),
-      getMigration: async name =>
-        name === restartMigration
+      getMigration: async name => {
+        if (name === auditMigration) {
+          return {
+            async up(client: SettingsDb) {
+              await client.schema.createTable(audit, table => {
+                table.string('id').primary();
+                table.text('actor').notNullable();
+                table.string('action').notNullable();
+                table.text('sections').notNullable();
+                table.string('previous_revision');
+                table.string('selected_revision');
+                table.bigInteger('created_at').notNullable();
+              });
+            },
+            async down(client: SettingsDb) {
+              await client.schema.dropTable(audit);
+            },
+          };
+        }
+        return name === restartMigration
           ? {
               async up(client: SettingsDb) {
                 await client.schema.alterTable(selection, table => {
@@ -102,8 +128,26 @@ export async function migrateSettings(db: SettingsDb) {
                 await client.schema.dropTable(selection);
                 await client.schema.dropTable(revisions);
               },
-            },
+            };
+      },
     },
+  });
+}
+
+async function auditChange(
+  transaction: SettingsDb,
+  change: SettingsChange,
+  previous: string | null,
+  selected: string | null,
+) {
+  await transaction(audit).insert({
+    id: randomUUID(),
+    actor: change.actor,
+    action: change.action,
+    sections: JSON.stringify(change.sections ?? []),
+    previous_revision: previous,
+    selected_revision: selected,
+    created_at: Date.now(),
   });
 }
 
@@ -180,11 +224,12 @@ export async function saveSetupRevision(
 
 export async function saveAdminRevision(
   transaction: SettingsDb,
-  expected: string,
+  expected: string | null,
   environment: string,
   document: SettingsDocument,
   key: Buffer,
   restart = false,
+  change?: SettingsChange,
 ) {
   const id = randomUUID();
   await transaction(revisions).insert({
@@ -193,15 +238,20 @@ export async function saveAdminRevision(
     encrypted_config: encryptSettings(key, id, JSON.stringify(document)),
     created_at: Date.now(),
   });
-  const available = transaction(selection)
-    .where({ id: 1, mode: 'revision', selected_revision: expected })
-    .andWhere(builder =>
-      builder
-        .whereNull('restart_state')
-        .orWhereNotIn('restart_state', pendingRestartStates),
-    );
+  const available = transaction(selection).where({ id: 1 });
+  if (expected === null) {
+    available.whereNull('selected_revision').whereIn('mode', ['file', 'setup']);
+  } else {
+    available.where({ mode: 'revision', selected_revision: expected });
+  }
+  available.andWhere(builder =>
+    builder
+      .whereNull('restart_state')
+      .orWhereNotIn('restart_state', pendingRestartStates),
+  );
   if (restart) available.andWhere('verified_revision', expected);
   const updated = await available.update({
+    mode: 'revision',
     selected_revision: id,
     ...(restart && {
       restart_revision: id,
@@ -214,6 +264,7 @@ export async function saveAdminRevision(
   if (updated !== 1) {
     throw new SettingsConflict('Settings changed. Reload before saving.');
   }
+  if (change) await auditChange(transaction, change, expected, id);
   return id;
 }
 
@@ -290,7 +341,10 @@ export async function rememberVerifiedSignIn(db: SettingsDb, revision: string) {
     .update({ oauth_verified_revision: revision });
 }
 
-export async function restoreVerifiedSignIn(db: SettingsDb) {
+export async function restoreVerifiedSignIn(
+  db: SettingsDb,
+  actor = 'local-supervisor',
+) {
   return db.transaction(async transaction => {
     const state = await transaction(selection)
       .where({ id: 1 })
@@ -312,6 +366,12 @@ export async function restoreVerifiedSignIn(db: SettingsDb) {
       });
     if (updated !== 1)
       throw new SettingsConflict('The local restart selection changed.');
+    await auditChange(
+      transaction,
+      { actor, action: 'recover.verified-sign-in' },
+      state.selected_revision,
+      state.oauth_verified_revision,
+    );
     return state.oauth_verified_revision as string;
   });
 }
@@ -331,6 +391,10 @@ export async function recoverSettings(
   db: SettingsDb,
   action: 'last-good' | 'file' | 'reopen-setup',
   hasFileBaseline: boolean,
+  options?: {
+    actor?: string;
+    verifyEnrollment?: (transaction: SettingsDb) => Promise<void>;
+  },
 ) {
   const modes = {
     'last-good': 'revision',
@@ -364,13 +428,34 @@ export async function recoverSettings(
         'Restore the verified revision or operator-file configuration.',
       );
     }
-    await transaction(selection)
+    if (action === 'reopen-setup') {
+      if (!options?.verifyEnrollment)
+        throw new SettingsConflict(
+          'Provide a fresh setup enrollment credential.',
+        );
+      await options.verifyEnrollment(transaction);
+    }
+    const selected = action === 'last-good' ? state.verified_revision : null;
+    const updated = await transaction(selection)
       .where({ id: 1, selected_revision: state.selected_revision })
       .update({
         mode: modes[action],
-        selected_revision:
-          action === 'last-good' ? state.verified_revision : null,
+        selected_revision: selected,
         restart_state: null,
       });
+    if (updated !== 1)
+      throw new SettingsConflict(
+        'The settings selection changed during recovery.',
+      );
+    await auditChange(
+      transaction,
+      {
+        actor: options?.actor ?? 'local-operator',
+        action: `recover.${action}`,
+      },
+      state.selected_revision,
+      selected,
+    );
+    return { mode: modes[action], revision: selected };
   });
 }

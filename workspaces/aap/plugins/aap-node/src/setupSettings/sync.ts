@@ -109,6 +109,9 @@ export function aapSyncBinding(
   const viewFields = identity ? { ...fields, ...identityFields } : fields;
   const admin: SettingsAdminBinding = {
     settings,
+    headless: {
+      fields: identity ? ['frequency', 'timeout'] : Object.keys(fields),
+    },
     read({ document, effective, field }) {
       const stored = document.setupContributions?.[settings.id];
       const incompatible = stored && stored.version !== 1;

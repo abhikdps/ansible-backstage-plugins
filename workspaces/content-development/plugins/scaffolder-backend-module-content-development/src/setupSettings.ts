@@ -172,6 +172,7 @@ export const contentDevelopmentSettingsOwner: SettingsOwnerFactory = ({
     admin: [
       {
         settings: eePublishingSettings,
+        headless: { fields: ['usePopupOAuth'], clearFields: ['usePopupOAuth'] },
         read: ({ document, effective }) => ({
           values: popupValues(effective(document)),
           fields: { usePopupOAuth: field([popupPath]) },
@@ -191,6 +192,10 @@ export const contentDevelopmentSettingsOwner: SettingsOwnerFactory = ({
       },
       {
         settings: contentAuthoringSettings,
+        headless: {
+          fields: ['devSpacesEndpoint'],
+          clearFields: ['devSpacesEndpoint'],
+        },
         read: ({ document, effective }) => {
           const creator = field([creatorHostPath, creatorPortPath]);
           return {

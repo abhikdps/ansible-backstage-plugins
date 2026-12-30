@@ -25,6 +25,14 @@ export async function createSetupSessions(
   const credentialDigest = digest(enrollment.token);
 
   return {
+    async isUnused() {
+      return (
+        enrollment.expiresAt > Date.now() &&
+        !(await db(table)
+          .where({ credential_digest: credentialDigest })
+          .first('credential_digest'))
+      );
+    },
     async claim(token: string) {
       if (
         !timingSafeEqual(

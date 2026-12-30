@@ -49,6 +49,10 @@ export function aapAdminSettings(
 
   return {
     settings: aapConnectionSettings,
+    headless: {
+      fields: ['baseUrl', 'clientId', 'checkSSL', 'oauthCheckSSL'],
+      secretFields: [...secretFields],
+    },
     read({ document, effective, field }) {
       const config = effective(document);
       const fields: AdminSettingsState['fields'] = {};

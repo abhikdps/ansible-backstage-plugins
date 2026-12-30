@@ -42,6 +42,7 @@ export type PortalBoot = {
   sources?: Record<string, ConfigOrigin>;
   operatorSources?: ConfigSourceData[];
   projection?: ConfigSourceData;
+  fileBaseline?: boolean;
 };
 
 export const portalBootRef = createServiceRef<PortalBoot>({
@@ -127,7 +128,12 @@ async function readPortalBoot(
       );
     }
     if (selected.mode !== 'revision') {
-      return { config, registration };
+      const fileBaseline = profile?.configurationState(config) === 'complete';
+      return {
+        config,
+        registration,
+        ...(fileBaseline && { fileBaseline, operatorSources: sourcesAtBoot }),
+      };
     }
     const revision = selected.selected_revision;
     if (!revision) {
@@ -221,8 +227,8 @@ export function createRunningSettingsPlugin(
   boot: PortalBoot,
   localRestart = false,
 ) {
-  const { revision, sources, operatorSources } = boot;
-  if (!revision || !operatorSources) {
+  const { revision, sources, operatorSources, fileBaseline } = boot;
+  if ((!revision && !fileBaseline) || !operatorSources) {
     return undefined;
   }
   return createBackendPlugin({
@@ -250,31 +256,41 @@ export function createRunningSettingsPlugin(
           const db = await database.getClient();
           await migrateSettings(db);
           let running = false;
-          const status = express.Router();
-          status.get('/setup/status', async (_request, response) => {
-            const restart = localRestart
-              ? await readLocalRestart(db)
-              : undefined;
-            response.set('Cache-Control', 'no-store').json(
-              running
-                ? {
-                    state: 'running',
-                    revision,
-                    ...(restart && {
-                      restart: {
-                        revision: restart.revision,
-                        state: restart.state,
-                      },
-                    }),
-                  }
-                : { state: 'pending-restart' },
-            );
-          });
-          router.addAuthPolicy({
-            path: '/setup/status',
-            allow: 'unauthenticated',
-          });
-          router.use(status as unknown as Parameters<typeof router.use>[0]);
+          if (revision) {
+            const status = express.Router();
+            status.get('/setup/status', async (_request, response) => {
+              const restart = localRestart
+                ? await readLocalRestart(db)
+                : undefined;
+              response.set('Cache-Control', 'no-store').json(
+                running
+                  ? {
+                      state: 'running',
+                      revision,
+                      ...(restart && {
+                        restart: {
+                          revision: restart.revision,
+                          state: restart.state,
+                        },
+                      }),
+                    }
+                  : { state: 'pending-restart' },
+              );
+            });
+            router.addAuthPolicy({
+              path: '/setup/status',
+              allow: 'unauthenticated',
+            });
+            router.use(status as unknown as Parameters<typeof router.use>[0]);
+            lifecycle.addStartupHook(async () => {
+              await verifyRevision(db, revision);
+              running = true;
+              logger.info('Portal settings revision verified at startup', {
+                revision,
+                sources,
+              });
+            });
+          }
           if (boot.config.getOptionalBoolean('permission.enabled')) {
             mountAdminSettings({
               db,
@@ -285,20 +301,14 @@ export function createRunningSettingsPlugin(
               operatorSources,
               logger,
               localRestart,
+              fileBaseline,
+              runningRevision: revision,
               registration: boot.registration,
               environment:
                 boot.config.getOptionalString('auth.environment') ??
                 'development',
             });
           }
-          lifecycle.addStartupHook(async () => {
-            await verifyRevision(db, revision);
-            running = true;
-            logger.info('Portal settings revision verified at startup', {
-              revision,
-              sources,
-            });
-          });
         },
       });
     },

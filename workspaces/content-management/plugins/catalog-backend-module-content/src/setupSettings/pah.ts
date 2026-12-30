@@ -172,6 +172,13 @@ export function pahBinding(
 
   const admin: SettingsAdminBinding = {
     settings: pahRepositorySettings,
+    headless: {
+      fields: Object.keys(paths),
+      readValues: values => ({
+        ...values,
+        repositories: values.repositorySettings,
+      }),
+    },
     read({ document, effective, field }) {
       const active = effective(document);
       const owner = activeEnvironment(active);

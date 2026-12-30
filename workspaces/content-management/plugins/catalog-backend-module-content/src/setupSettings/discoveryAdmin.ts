@@ -18,6 +18,7 @@ export function discoveryAdminSettings(
   const version = binding.version ?? 1;
   return {
     settings,
+    headless: { version, fields: Object.keys(configPaths) },
     read({ document, field }) {
       const saved = document.setupContributions?.[settings.id];
       const supported = !saved || saved.version === version;

@@ -262,6 +262,16 @@ export interface SetupDraftContext {
 
 export interface SettingsAdminBinding {
   settings: SettingsContribution;
+  /** Explicit server-side opt-in to the versioned settings API. */
+  headless?: {
+    version?: number;
+    fields: readonly string[];
+    secretFields?: readonly string[];
+    /** Independently clearable fields backed by the versioned section record. */
+    clearFields?: readonly string[];
+    /** Convert a custom editor's display model into its writable fields. */
+    readValues?: (values: Values) => Values;
+  };
   read(
     context: SettingsAdminContext,
   ): Pick<AdminSettingsState, 'values' | 'fields'>;
@@ -329,6 +339,7 @@ export function booleanStartupSetting({
     },
     admin: {
       settings,
+      headless: { fields: [name], clearFields: [name] },
       read({ document, effective, field }) {
         const source = field([path]);
         const current = value(effective(document));

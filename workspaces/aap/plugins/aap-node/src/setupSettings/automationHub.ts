@@ -76,6 +76,7 @@ export function automationHubBinding(config: Config): {
     },
     admin: {
       settings,
+      headless: { fields: ['endpoint'], clearFields: ['endpoint'] },
       read({ document, effective, field }) {
         const source = field([path]);
         const url = effective(document).getOptionalString(path);
@@ -92,12 +93,15 @@ export function automationHubBinding(config: Config): {
         const selection = url
           ? options.find(option => endpoints.get(option.value)?.url === url)
           : undefined;
+        const explicitDefault =
+          document.setupContributions?.[settings.id]?.values.endpoint ===
+          defaultChoice.value;
         return {
           values: { endpoint: selection?.value ?? defaultChoice.value },
           fields: {
             endpoint: {
               ...source,
-              source: selection ? source.source : 'default',
+              source: selection || explicitDefault ? source.source : 'default',
               options,
             },
           },

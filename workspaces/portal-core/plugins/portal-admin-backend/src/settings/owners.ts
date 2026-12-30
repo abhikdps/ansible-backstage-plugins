@@ -72,6 +72,7 @@ const deploymentPaths = [
   'auth.environment',
   'permission',
   'ansible.portal.onboarding',
+  'ansible.portal.settings.cli',
   'ansible.portal.settings.projectedRevision',
 ];
 
@@ -103,6 +104,7 @@ export function settingsOwners(
   );
   const sections = new Map<string, RegisteredSection>();
   const admin = new Map<string, RegisteredAdminBinding>();
+  const headless = new Map<string, RegisteredAdminBinding>();
   const legacyKeys = new Set<string>();
   const ownerIds = new Set<string>();
   const declaredPaths: string[] = [];
@@ -157,6 +159,31 @@ export function settingsOwners(
     }
     for (const binding of owner.sections) add(owner, binding);
     for (const binding of owner.admin ?? []) {
+      if (binding.headless) {
+        const id = binding.settings.id;
+        const section = sections.get(id);
+        const {
+          fields,
+          secretFields = [],
+          clearFields = [],
+        } = binding.headless;
+        if (
+          !validPath(id) ||
+          headless.has(id) ||
+          section?.owner !== owner ||
+          !Number.isSafeInteger(binding.headless.version ?? 1) ||
+          (binding.headless.version ?? 1) < 1 ||
+          [...fields, ...secretFields].some(
+            key =>
+              !validPath(key) ||
+              !Object.hasOwn(binding.settings.schema.properties as object, key),
+          ) ||
+          fields.some(key => secretFields.includes(key)) ||
+          clearFields.some(key => !fields.includes(key) || section?.storage)
+        )
+          throw new Error('Invalid Portal headless settings declaration.');
+        headless.set(id, { ...binding, owner });
+      }
       for (const operation of [
         binding.settings.getOperationId,
         binding.settings.saveOperationId,
@@ -332,13 +359,49 @@ export function settingsOwners(
     return updated;
   }
 
+  function clearAdmin(
+    binding: RegisteredAdminBinding,
+    document: SettingsRevision,
+    names: readonly string[],
+  ) {
+    const id = binding.settings.id;
+    const section = sections.get(id)!;
+    const current = binding.read({ document, field, effective });
+    if (
+      names.some(
+        name =>
+          !binding.headless?.clearFields?.includes(name) ||
+          current.fields[name]?.locked,
+      )
+    )
+      throw new InvalidSetupSettings('One or more settings cannot be cleared.');
+    const saved = document.setupContributions?.[id];
+    if (!saved) return document;
+    if (saved.version !== section.version) {
+      throw new InvalidSetupSettings(
+        'This setting was saved with an unsupported version.',
+      );
+    }
+    const values = Object.fromEntries(
+      Object.entries(saved.values).filter(([name]) => !names.includes(name)),
+    );
+    if (!Object.keys(values).length) {
+      const contributions = { ...document.setupContributions };
+      delete contributions[id];
+      return { ...document, setupContributions: contributions };
+    }
+    return saveSection(document, section, values);
+  }
+
   return {
     sections,
     admin,
+    headless,
     field,
     validateProjection: patches,
     saveSection,
     updateAdmin,
+    clearAdmin,
     project,
     projectFrontend: (document: SettingsRevision) =>
       project(document, undefined, true).data,

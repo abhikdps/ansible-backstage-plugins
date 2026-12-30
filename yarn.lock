@@ -846,7 +846,9 @@ __metadata:
     react: "npm:^18.3.1"
     react-dom: "npm:^18.3.1"
     supertest: "npm:^7.1.1"
+    yaml: "npm:^2.0.0"
   bin:
+    portal-settings: bin/portal-settings.cjs
     portal-settings-project: bin/portal-settings-project.cjs
   languageName: unknown
   linkType: soft

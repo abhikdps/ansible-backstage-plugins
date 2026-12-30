@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from 'node:util';
+import { ConfigReader } from '@backstage/config';
 import {
   InvalidSetupSettings,
   type PortalSettingsRegistration,
@@ -6,7 +6,6 @@ import {
 import {
   portalSettingsReadPermission,
   portalSettingsUpdatePermission,
-  type AdminSettingsApply,
   type AdminSettingsState,
 } from '@ansible/portal-extension-common';
 import type {
@@ -19,14 +18,14 @@ import type {
 import type { ConfigSourceData } from '@backstage/config-loader';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import express, { type ErrorRequestHandler } from 'express';
+import { createAdminChanges } from './adminChanges';
+import { mountConfiguration } from './configuration';
 import { settingsKey } from './crypto';
 import { settingsOwners } from './owners';
 import {
   readRevision,
   readLocalRestart,
   readSelection,
-  saveAdminRevision,
-  isLocalRestartPending,
   SettingsConflict,
   type SettingsDb,
 } from './store';
@@ -42,6 +41,8 @@ export function mountAdminSettings(options: {
   registration: PortalSettingsRegistration;
   logger: LoggerService;
   localRestart?: boolean;
+  fileBaseline?: boolean;
+  runningRevision?: string;
 }) {
   const {
     db,
@@ -68,6 +69,24 @@ export function mountAdminSettings(options: {
     portalSettingsUpdatePermission,
   ]);
   const api = express.Router();
+  const changes = createAdminChanges({
+    db,
+    owners,
+    key,
+    environment,
+    decodeLegacy,
+    localRestart,
+    fileBaseline: options.fileBaseline,
+  });
+  mountConfiguration({
+    router: api,
+    changes,
+    owners,
+    httpAuth,
+    permissions,
+    config: ConfigReader.fromConfigs(operatorSources),
+    runningRevision: options.runningRevision,
+  });
   api.post(
     ['/settings/:operationId', '/settings/:operationId/:action'],
     express.json({ limit: '16kb' }),
@@ -123,74 +142,25 @@ export function mountAdminSettings(options: {
             'Supply a revision and at least one changed setting.',
           );
         }
-        const state = await readSelection(db);
-        if (state.selected_revision !== expectedRevision) {
+        const snapshot = await changes.load();
+        if (snapshot.state.selected_revision !== expectedRevision) {
           throw new SettingsConflict('Settings changed. Reload before saving.');
         }
-        if (isLocalRestartPending(await readLocalRestart(db))) {
-          throw new SettingsConflict(
-            'The Portal is applying settings. Wait for the restart to finish.',
-          );
-        }
-        const { document } = await readRevision(
-          db,
-          expectedRevision,
-          key,
-          decodeLegacy,
-        );
-        const context = {
-          document,
-          effective: owners.effective,
-          field: owners.field,
-        };
-        const updated = owners.updateAdmin(section, document, patch);
-        const changed = !isDeepStrictEqual(document, updated);
-        const automatic =
-          !!localRestart && changed && Boolean(section.automaticRestart);
-        if (automatic && state.verified_revision !== expectedRevision) {
-          throw new SettingsConflict(
-            'Restart to apply the existing pending settings before saving this change.',
-          );
-        }
-        if (!preview && automatic !== (restartConfirmed === true)) {
-          throw new SettingsConflict(
-            automatic
-              ? 'Confirm the automatic restart before saving these settings.'
-              : 'Automatic restart is unavailable for this edit.',
-          );
-        }
-        if (changed) {
-          await section.validateChange?.(context, updated, patch);
-        }
-        const apply: AdminSettingsApply = automatic
-          ? await section.automaticRestart!(context, updated, patch)
-          : { mode: changed ? 'manual-restart' : 'none' };
+        const prepared = await changes.prepare(snapshot, [
+          { binding: section, patch },
+        ]);
         if (preview) {
-          response.json(apply);
+          response.json(prepared.apply);
           return;
         }
-        if (!changed) {
-          response.json({
-            revision: expectedRevision,
-            pendingRestart: state.verified_revision !== expectedRevision,
-          });
-          return;
-        }
-        const revision = await db.transaction(transaction =>
-          saveAdminRevision(
-            transaction,
-            expectedRevision,
-            environment,
-            updated,
-            key,
-            automatic,
-          ),
+        const saved = await changes.save(
+          snapshot,
+          prepared,
+          restartConfirmed === true,
+          credentials.principal.userEntityRef,
+          'settings.save',
         );
-        response.json({
-          revision,
-          pendingRestart: true,
-          ...(automatic && { restart: { revision, state: 'queued' } }),
-        });
+        response.json(saved);
         return;
       }
       const state = await readSelection(db);
@@ -258,6 +228,6 @@ export function mountAdminSettings(options: {
       .status(status)
       .json({ message: 'Unable to process settings request.' });
   };
-  api.use('/settings', handleError);
+  api.use(['/settings', '/configuration'], handleError);
   router.use(api as unknown as Parameters<typeof router.use>[0]);
 }
