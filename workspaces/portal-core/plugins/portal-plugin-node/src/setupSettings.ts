@@ -264,6 +264,12 @@ export interface SettingsAdminBinding {
     context: SettingsAdminContext,
   ): Pick<AdminSettingsState, 'values' | 'fields'>;
   update(context: SettingsAdminContext, patch: Values): SettingsRevision;
+  /** Validate an effective change on both manual and automatic activation paths. */
+  validateChange?: (
+    context: SettingsAdminContext,
+    updated: SettingsRevision,
+    patch: Values,
+  ) => Promise<void>;
   automaticRestart?: (
     context: SettingsAdminContext,
     updated: SettingsRevision,

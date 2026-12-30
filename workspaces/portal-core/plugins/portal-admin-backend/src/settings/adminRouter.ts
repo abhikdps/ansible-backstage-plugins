@@ -54,7 +54,12 @@ export function mountAdminSettings(options: {
     registration,
     localRestart,
   } = options;
-  const owners = settingsOwners(operatorSources, environment, registration);
+  const owners = settingsOwners(
+    operatorSources,
+    environment,
+    registration,
+    localRestart,
+  );
   const key = settingsKey();
   const decodeLegacy = registration.profile?.decodeLegacy;
 
@@ -153,6 +158,9 @@ export function mountAdminSettings(options: {
               ? 'Confirm the automatic restart before saving these settings.'
               : 'Automatic restart is unavailable for this edit.',
           );
+        }
+        if (changed) {
+          await section.validateChange?.(context, updated, patch);
         }
         const apply: AdminSettingsApply = automatic
           ? await section.automaticRestart!(context, updated, patch)

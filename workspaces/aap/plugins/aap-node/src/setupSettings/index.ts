@@ -241,10 +241,26 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
           ) ?? []),
     );
 
+  const identitySync = aapSyncBinding(
+    config,
+    provider,
+    isLocked,
+    'orgsUsersTeams',
+  );
+  const templateSync = aapSyncBinding(
+    config,
+    provider,
+    isLocked,
+    'jobTemplates',
+  );
   return {
     id: 'aap',
     legacyKeys: ['aap', 'identity'],
-    admin: [aapAdminSettings(environment)],
+    admin: [
+      aapAdminSettings(environment, localDev),
+      identitySync.admin,
+      templateSync.admin,
+    ],
     sections: [
       {
         form,
@@ -366,8 +382,8 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
           ];
         },
       },
-      aapSyncBinding(config, provider, isLocked, 'orgsUsersTeams'),
-      aapSyncBinding(config, provider, isLocked, 'jobTemplates'),
+      identitySync.setup,
+      templateSync.setup,
     ],
   };
 };

@@ -207,13 +207,21 @@ it('applies both contributors across restarts and filters PAH when disabled', as
       const previewId = `${aapConnectionSettings.saveOperationId}/preview`;
       const change = {
         expectedRevision: read.body.revision,
-        patch: { baseUrl: 'https://changed.example.test', token: '' },
+        patch: { clientId: 'changed-oauth-client', token: '' },
       };
       await current.execute(previewId, change).expect(403);
       editable = true;
       await current
         .execute(previewId, change)
         .expect(200, { mode: 'manual-restart' });
+      const incompleteGatewayChange = {
+        expectedRevision: read.body.revision,
+        patch: { baseUrl: 'https://changed.example.test' },
+      };
+      await current.execute(previewId, incompleteGatewayChange).expect(400);
+      await current
+        .execute(aapConnectionSettings.saveOperationId, incompleteGatewayChange)
+        .expect(400);
       await current
         .execute(previewId, {
           ...change,
@@ -265,8 +273,13 @@ it('applies both contributors across restarts and filters PAH when disabled', as
         restarted.boot.config,
         'orgsUsersTeams',
       );
-      expect(aap.baseUrl).toBe('https://changed.example.test');
+      expect(aap.baseUrl).toBe(initial.baseUrl);
       expect(aap.token).toBe(initial.token);
+      expect(
+        restarted.boot.config.getString(
+          'auth.providers.rhaap.development.clientId',
+        ),
+      ).toBe('changed-oauth-client');
       const [pah] = runWithCatalogProvidersConfigRoot(
         CATALOG_PROVIDERS_CONTENT,
         () => readPahProviderConfigs(restarted.boot.config),

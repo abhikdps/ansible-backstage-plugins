@@ -1,4 +1,11 @@
-import { Box, PasswordField, Select, Switch, TextField } from '@backstage/ui';
+import {
+  Box,
+  NumberField,
+  PasswordField,
+  Select,
+  Switch,
+  TextField,
+} from '@backstage/ui';
 import { getDefaultRegistry } from '@rjsf/core';
 import { ariaDescribedByIds, getUiOptions, hasWidget } from '@rjsf/utils';
 import type { FieldTemplateProps, WidgetProps } from '@rjsf/utils';
@@ -89,6 +96,22 @@ export const settingsWidgets = {
       onChange={props.onChange}
     />
   ),
+  NumberInput: (props: WidgetProps) => (
+    <NumberField
+      label={props.label}
+      description={props.schema.description}
+      aria-describedby={ariaDescribedByIds(props.id)}
+      isDisabled={props.disabled || props.readonly}
+      isRequired={props.required}
+      isInvalid={!props.hideError && Boolean(props.rawErrors?.length)}
+      minValue={props.schema.minimum}
+      maxValue={props.schema.maximum}
+      value={typeof props.value === 'number' ? props.value : NaN}
+      onChange={value =>
+        props.onChange(Number.isFinite(value) ? value : undefined)
+      }
+    />
+  ),
 };
 
 const buiTextWidgets = new Set([
@@ -117,6 +140,7 @@ export function SettingsFieldTemplate(props: FieldTemplateProps) {
     !options.field &&
     (widget === 'StringChoice' ||
       widget === 'BooleanSwitch' ||
+      widget === 'NumberInput' ||
       (canUseBuiText(schema, options) &&
         typeof widget === 'string' &&
         buiTextWidgets.has(widget)));

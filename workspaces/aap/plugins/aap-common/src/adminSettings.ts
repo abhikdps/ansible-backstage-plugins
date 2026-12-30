@@ -10,6 +10,13 @@ const connectionFields = {
   token: { type: 'string', title: 'Service token' },
   clientSecret: { type: 'string', title: 'OAuth client secret' },
 } as const;
+const tlsFields = {
+  checkSSL: { type: 'boolean', title: 'Verify AAP API certificates' },
+  oauthCheckSSL: {
+    type: 'boolean',
+    title: 'Verify AAP OAuth token endpoint certificates',
+  },
+} as const;
 const connectionSection = {
   id: 'ansible.aap-connection',
   title: 'AAP connection',
@@ -22,11 +29,13 @@ export const aapConnectionSettings: SettingsContribution = {
   saveOperationId: 'ansible.aap-connection.save',
   schema: {
     type: 'object',
-    properties: connectionFields,
+    properties: { ...connectionFields, ...tlsFields },
   },
   uiSchema: {
     token: { 'ui:widget': 'password' },
     clientSecret: { 'ui:widget': 'password' },
+    checkSSL: { 'ui:widget': 'BooleanSwitch' },
+    oauthCheckSSL: { 'ui:widget': 'BooleanSwitch' },
   },
 };
 
@@ -36,14 +45,7 @@ export const aapSetupSettings: SetupSettingsSection = {
   schema: {
     type: 'object',
     required: Object.keys(connectionFields),
-    properties: {
-      ...connectionFields,
-      checkSSL: { type: 'boolean', title: 'Verify AAP API certificates' },
-      oauthCheckSSL: {
-        type: 'boolean',
-        title: 'Verify AAP OAuth token endpoint certificates',
-      },
-    },
+    properties: { ...connectionFields, ...tlsFields },
   },
 };
 
@@ -95,6 +97,40 @@ export const aapTemplatesSetupSettings: SetupSettingsSection = {
     },
   },
 };
+
+function syncSettings(section: SetupSettingsSection): SettingsContribution {
+  const { id, title, schema } = section;
+  const identity = section === aapIdentitySetupSettings;
+  return {
+    id,
+    title,
+    category: 'Sync Settings',
+    schema: {
+      ...schema,
+      properties: {
+        ...schema.properties,
+        ...(identity && {
+          organizations: { type: 'string', title: 'AAP organizations' },
+          identityMode: { type: 'string', title: 'Identity mode' },
+        }),
+      },
+    },
+    getOperationId: `${id}.read`,
+    saveOperationId: `${id}.save`,
+    uiSchema: {
+      enabled: { 'ui:widget': 'BooleanSwitch' },
+      frequency: { 'ui:widget': 'NumberInput' },
+      timeout: { 'ui:widget': 'NumberInput' },
+      ...(!identity && {
+        labels: { 'ui:emptyValue': '' },
+        excludeLabels: { 'ui:emptyValue': '' },
+      }),
+    },
+  };
+}
+
+export const aapIdentitySyncSettings = syncSettings(aapIdentitySetupSettings);
+export const aapTemplateSyncSettings = syncSettings(aapTemplatesSetupSettings);
 
 export interface AapConnectionValues {
   baseUrl: string;
