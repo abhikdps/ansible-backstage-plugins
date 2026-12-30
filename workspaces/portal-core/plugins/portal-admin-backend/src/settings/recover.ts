@@ -1,10 +1,12 @@
 import { ConfigSources } from '@backstage/config-loader';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
-import { hasCompleteAapConfig } from '../setup/config';
+import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
 import { portalSettingsEnabled, withSettingsDatabase } from './bootstrap';
 import { migrateSettings, recoverSettings } from './store';
 
-async function main() {
+export async function recoverPortalSettings(
+  registration: PortalSettingsRegistration,
+) {
   const action = process.env.PORTAL_SETTINGS_RECOVERY;
   if (
     action !== 'last-good' &&
@@ -37,14 +39,11 @@ async function main() {
   });
   await withSettingsDatabase(config, logger, async db => {
     await migrateSettings(db);
-    await recoverSettings(db, action, hasCompleteAapConfig(config));
+    await recoverSettings(
+      db,
+      action,
+      registration.profile?.configurationState(config) === 'complete',
+    );
   });
   logger.info('Portal settings recovery selection saved. Restart the backend.');
 }
-
-main().catch(error => {
-  process.stderr.write(
-    `${error instanceof Error ? error.message : 'Portal settings recovery failed.'}\n`,
-  );
-  process.exitCode = 1;
-});

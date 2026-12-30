@@ -7,10 +7,15 @@ import {
   portalSettingsEnabled,
 } from '@ansible/portal-admin-backend';
 
+import { portalSettingsRegistration } from './settingsComposition';
+
 export default createBackendFeatureLoader({
   deps: { config: coreServices.rootConfig },
   async *loader({ config }) {
-    const setup = await readLocalSetup(config);
+    const setup = await readLocalSetup(
+      config,
+      portalSettingsRegistration.profile,
+    );
     if (setup) {
       return;
     }

@@ -1,5 +1,9 @@
 import type { Config } from '@backstage/config';
 import type {
+  AdminSettingsApply,
+  AdminSettingsState,
+  SettingsContribution,
+  SetupActionResult,
   SetupSettingField,
   SetupSettingsForm,
   SetupSettingsSection,
@@ -10,10 +14,36 @@ export type IsLocked = (path: string) => boolean;
 export type Patch = readonly [path: string, value: unknown];
 export type SetupProviderBinding = {
   form: SetupSettingsForm;
+  version?: number;
+  paths: readonly string[];
+  /** Public boolean or numeric config consumed during the frontend build. */
+  frontendPaths?: readonly string[];
+  /** Other draft sections owned by this contributor that this section may read. */
+  dependencies?: readonly string[];
+  storage?: {
+    read(revision: SettingsRevision): Values | undefined;
+    write(values: Values): Values;
+  };
+  validate?: (values: Values) => void;
+  prepare?: (
+    values: Values,
+    context: SetupDraftContext,
+  ) => Values | Promise<Values>;
+  action?: (
+    values: Values,
+    context: SetupDraftContext,
+  ) => Promise<SetupActionResult>;
   project: (values: Values) => Patch[];
 };
 
-export class InvalidSetupSettings extends Error {}
+export class InvalidSetupSettings extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 422 = 400,
+  ) {
+    super(message);
+  }
+}
 
 export const operatorLock = 'Set by deployment configuration';
 
@@ -143,4 +173,72 @@ export function withRowChoices(
       },
     },
   };
+}
+
+export type SettingsRevision = Record<string, unknown> & {
+  version: 2;
+  setupContributions?: Record<string, { version: number; values: Values }>;
+};
+
+export interface SettingsOwnerContext {
+  config: Config;
+  environment: string;
+  localDev: boolean;
+  field(paths: string[]): AdminSettingsState['fields'][string];
+}
+
+export type SetupDraft = Record<string, Values>;
+
+export interface SetupDraftContext {
+  draft: SetupDraft;
+  session: string;
+}
+
+export interface SettingsAdminBinding {
+  settings: SettingsContribution;
+  read(
+    context: SettingsAdminContext,
+  ): Pick<AdminSettingsState, 'values' | 'fields'>;
+  update(context: SettingsAdminContext, patch: Values): SettingsRevision;
+  automaticRestart?: (
+    context: SettingsAdminContext,
+    updated: SettingsRevision,
+    patch: Values,
+  ) => Promise<AdminSettingsApply>;
+}
+
+export interface SettingsAdminContext {
+  effective(revision: SettingsRevision): Config;
+  document: SettingsRevision;
+  field(paths: string[]): AdminSettingsState['fields'][string];
+}
+
+export interface SettingsOwner {
+  id: string;
+  legacyKeys?: readonly string[];
+  sections: SetupProviderBinding[];
+  admin?: SettingsAdminBinding[];
+}
+
+export type SettingsOwnerFactory = (
+  context: SettingsOwnerContext,
+) => SettingsOwner | undefined;
+
+export interface SetupProfile {
+  requiredSections: readonly string[];
+  configurationState(config: Config): 'empty' | 'partial' | 'complete';
+  permitsRemoteSetup(config: Config): boolean;
+  // Compatibility for the product's original, unversioned settings and setup clients.
+  decodeLegacy?(payload: Values): Values;
+  legacySetup?(
+    body: Values,
+    mode: 'validate' | 'discover' | 'apply',
+  ): SetupDraft;
+  legacyDiscovery?(result: SetupActionResult): unknown;
+  legacyActionSection?: string;
+}
+
+export interface PortalSettingsRegistration {
+  owners: readonly SettingsOwnerFactory[];
+  profile?: SetupProfile;
 }

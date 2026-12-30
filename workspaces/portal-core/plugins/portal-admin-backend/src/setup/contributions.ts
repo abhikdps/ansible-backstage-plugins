@@ -1,29 +1,15 @@
-import { createHash } from 'node:crypto';
 import type { Config } from '@backstage/config';
-import {
-  aapSetupSettings,
-  aapTlsPaths,
-  type AapSetupConnection,
-} from '@ansible/aap-common';
-import { pahSetupSettings } from '@ansible/automation-content-common';
 import type {
   SetupSettingField,
-  SetupSettingsForm,
   SetupSettingsSchema,
 } from '@ansible/portal-extension-common';
-import { settingsOwners } from '../settings/owners';
-import { readSetupManifests } from '../settings/setupManifests';
-import type { SettingsDocument } from '../settings/store';
 import {
-  defaultSchedule,
-  hasScheduleEdit,
   InvalidSetupSettings,
-  operatorLock,
-  resolveSetupSchedule,
-  scheduleValues,
-} from '../settings/providerSetup';
-
-export { InvalidSetupSettings } from '../settings/providerSetup';
+  type PortalSettingsRegistration,
+  type SettingsRevision,
+  type SetupDraft,
+} from '@ansible/portal-plugin-node';
+import { settingsOwners } from '../settings/owners';
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -82,211 +68,128 @@ export function setupForms(
   config: Config,
   environment: string,
   localDev: boolean,
+  registration: PortalSettingsRegistration,
 ) {
   const owners = settingsOwners(
     [{ context: 'configuration', data: config.get() }],
     environment,
+    registration,
+    localDev,
   );
-  const tlsPaths = aapTlsPaths(environment);
-  const allowUnverified =
-    localDev &&
-    config.getOptionalBoolean(
-      'ansible.portal.onboarding.allowUnverifiedAapTls',
-    ) === true;
-  const aap: SetupSettingsForm = {
-    ...aapSetupSettings,
-    values: {},
-    locked: {},
-  };
-  for (const [field, configPath] of Object.entries(tlsPaths)) {
-    const configured = config.getOptionalBoolean(configPath);
-    aap.values[field] = configured ?? true;
-    if (configured !== undefined || !allowUnverified) {
-      aap.locked[field] =
-        configured !== undefined
-          ? operatorLock
-          : 'Certificate verification is required by deployment policy';
-    }
-  }
-
-  const pah: SetupSettingsForm = {
-    ...pahSetupSettings,
-    locked: {},
-    values: {},
-  };
-  const operatorEnabled = config.getOptionalBoolean(owners.pahEnabledPath);
-  pah.values.enabled = operatorEnabled ?? false;
-  const schedulePath = owners.pahSchedulePath;
-  Object.assign(pah.values, scheduleValues(config, schedulePath));
-  if (owners.field([schedulePath]).locked) {
-    pah.locked.frequency = operatorLock;
-    pah.locked.timeout = operatorLock;
-  }
-  if (owners.field([owners.pahEnabledPath]).locked) {
-    pah.locked.enabled = operatorLock;
-  }
-  if (owners.field([owners.repositoriesPath]).locked) {
-    pah.locked.repositories = operatorLock;
-  }
-  pah.values.repositories =
-    config.getOptionalConfigArray(owners.repositoriesPath)?.map(repo => ({
-      name: repo.getString('name'),
-      ...(repo.has('schedule') && scheduleValues(repo, 'schedule')),
-    })) ?? [];
-
-  const bindings = new Map(
-    owners.providerBindings().map(binding => [binding.form.id, binding]),
-  );
-  const manifests = readSetupManifests(config);
-  const otherForms = Array.from(manifests.values(), manifest => {
-    if (
-      manifest.id === aap.id ||
-      manifest.id === pah.id ||
-      bindings.has(manifest.id)
-    ) {
-      throw new Error('Duplicate Portal setup section.');
-    }
-    const deployed = asRecord(
-      config.getOptionalConfig(manifest.path)?.get() ?? {},
+  const sections = [...owners.sections.values()].map(({ form }) => {
+    const values = Object.fromEntries(
+      Object.entries(form.values).filter(
+        ([key]) => !form.secretFields?.includes(key),
+      ),
     );
-    const isLocked = owners.field([manifest.path]).locked;
-    const values: Record<string, unknown> = {};
-    const locked: Record<string, string> = {};
-    for (const [field, spec] of Object.entries(manifest.schema.properties)) {
-      if (isLocked) locked[field] = operatorLock;
-      if (
-        !manifest.secretFields?.includes(field) &&
-        spec.type !== 'array' &&
-        Object.hasOwn(deployed, field)
-      ) {
-        values[field] = deployed[field];
-      }
-    }
-    const { id, title, category, schema, secretFields } = manifest;
-    return { id, title, category, schema, secretFields, values, locked };
+    return { ...form, values };
   });
-  const forms = [...bindings.values()].map(binding => binding.form);
-  const sections = [
-    aap,
-    ...forms.slice(0, 2),
-    ...(owners.pahEnabled ? [pah] : []),
-    ...forms.slice(2),
-    ...otherForms,
-  ];
 
-  function resolveConnection(
-    connection: Omit<AapSetupConnection, 'checkSSL' | 'oauthCheckSSL'>,
-    input: Record<string, unknown>,
-  ): AapSetupConnection {
-    const connectionWithTls: AapSetupConnection = { ...connection };
-    for (const field of ['checkSSL', 'oauthCheckSSL'] as const) {
-      const supplied = input[field];
-      if (
-        supplied !== undefined &&
-        (typeof supplied !== 'boolean' ||
-          (aap.locked[field] && supplied !== aap.values[field]))
-      ) {
-        throw new InvalidSetupSettings(
-          'The selected AAP certificate verification setting is controlled by deployment policy.',
-        );
-      }
-      connectionWithTls[field] = (supplied ?? aap.values[field]) as boolean;
-    }
-    return connectionWithTls;
+  function sectionDraft(section: string, draft: SetupDraft) {
+    const binding = owners.sections.get(section)!;
+    const permitted = new Set([section, ...(binding.dependencies ?? [])]);
+    return Object.fromEntries(
+      Object.entries(draft).filter(([id]) => permitted.has(id)),
+    );
   }
 
-  function validateDraft(input: unknown) {
+  function validateDraft(
+    input: unknown,
+    required = false,
+    legacy = false,
+  ): SetupDraft {
     const draft = input === undefined ? {} : asRecord(input);
-    const changes: Pick<
-      SettingsDocument,
-      'pah' | 'pahSyncEnabled' | 'pahDefaultSchedule' | 'setupContributions'
-    > = {};
+    const result: SetupDraft = {};
     for (const [id, submitted] of Object.entries(draft)) {
-      const section = sections.find(
-        form => form.id === id && form.id !== aap.id,
-      );
-      if (!section)
+      const binding = owners.sections.get(id);
+      if (!binding)
         throw new InvalidSetupSettings('This setup section is unavailable.');
+      const { form } = binding;
       const values = asRecord(submitted);
-      if (!Object.keys(values).length) continue;
-      if (
-        Object.keys(values).some(field =>
-          Object.hasOwn(section.locked, field),
-        ) ||
-        !matchesSchema(section.schema, values)
-      ) {
-        throw new InvalidSetupSettings(
-          `Check the editable fields in ${section.title}.`,
-        );
-      }
-      if (id === pah.id) {
-        const repositories = values.repositories as
-          | Record<string, unknown>[]
-          | undefined;
-        const hasOperatorSchedule = config.has(schedulePath);
-        const defaultPahSchedule = resolveSetupSchedule(
-          values,
-          defaultSchedule,
-        );
-        if (hasScheduleEdit(values))
-          changes.pahDefaultSchedule = defaultPahSchedule;
-        if (repositories !== undefined) {
-          if (
-            !repositories.every(
-              repo =>
-                typeof repo.name === 'string' &&
-                /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(repo.name),
-            ) ||
-            new Set(repositories.map(repo => repo.name)).size !==
-              repositories.length
-          ) {
-            throw new InvalidSetupSettings('Use unique PAH repository names.');
-          }
-          changes.pah = repositories.map(repo => {
-            const name = String(repo.name);
-            if (!hasScheduleEdit(repo)) return { name };
-            if (repo.frequency === undefined || repo.timeout === undefined) {
-              throw new InvalidSetupSettings(
-                'Enter both fields for a PAH repository schedule override.',
-              );
-            }
-            return { name, ...resolveSetupSchedule(repo, defaultPahSchedule) };
-          });
-          if (
-            !hasOperatorSchedule &&
-            changes.pah.some(repo => !('frequency' in repo))
-          ) {
-            changes.pahDefaultSchedule = defaultPahSchedule;
-          }
-        }
-        if (typeof values.enabled === 'boolean')
-          changes.pahSyncEnabled = values.enabled;
-        const effective = changes.pah ?? pah.values.repositories;
+      if (form.selection) {
+        const selected = values.selected;
         if (
-          (changes.pahSyncEnabled ?? operatorEnabled) &&
-          !(effective as unknown[]).length
+          Object.keys(values).length !== 1 ||
+          !Array.isArray(selected) ||
+          selected.length > 100 ||
+          selected.some(
+            value => typeof value !== 'string' || value.length > 128,
+          )
         ) {
           throw new InvalidSetupSettings(
-            'Add a PAH repository before enabling sync.',
+            `Check the selection in ${form.title}.`,
           );
         }
-      } else {
-        const binding = bindings.get(id);
-        binding?.project(values);
-        (changes.setupContributions ??= {})[id] = {
-          version: binding ? 1 : manifests.get(id)!.version,
-          values,
-        };
+      } else if (
+        Object.keys(values).some(
+          field =>
+            Object.hasOwn(form.locked, field) &&
+            !(
+              legacy &&
+              id === registration.profile?.legacyActionSection &&
+              values[field] === form.values[field]
+            ),
+        ) ||
+        !matchesSchema(form.schema, values)
+      ) {
+        throw new InvalidSetupSettings(
+          `Check the editable fields in ${form.title}.`,
+        );
+      }
+      if (!Object.keys(values).length) continue;
+      binding.validate?.(values);
+      if (!binding.storage) owners.validateProjection(binding, values);
+      result[id] = values;
+    }
+    if (required) {
+      for (const id of registration.profile?.requiredSections ?? []) {
+        if (!owners.sections.has(id))
+          throw new InvalidSetupSettings(
+            'A required setup contribution is unavailable.',
+          );
+        if (!Object.hasOwn(result, id))
+          throw new InvalidSetupSettings(
+            `Complete ${owners.sections.get(id)!.form.title}.`,
+          );
       }
     }
-    return changes;
+    return result;
   }
 
-  return { sections, resolveConnection, validateDraft };
-}
+  async function prepare(draft: SetupDraft, session: string) {
+    let document: SettingsRevision = { version: 2 };
+    for (const [id, values] of Object.entries(draft)) {
+      const binding = owners.sections.get(id)!;
+      const prepared = binding.prepare
+        ? await binding.prepare(values, {
+            session,
+            draft: sectionDraft(id, draft),
+          })
+        : values;
+      document = owners.saveSection(document, binding, prepared);
+    }
+    return document;
+  }
 
-export function connectionFingerprint(connection: AapSetupConnection) {
-  return createHash('sha256')
-    .update(JSON.stringify(connection))
-    .digest('base64url');
+  async function action(
+    section: string,
+    input: unknown,
+    session: string,
+    legacy = false,
+  ) {
+    const draft = validateDraft(input, false, legacy);
+    const binding = owners.sections.get(section);
+    if (!binding?.action || !Object.hasOwn(draft, section)) {
+      throw new InvalidSetupSettings('This setup action is unavailable.');
+    }
+    const result = await binding.action(draft[section], {
+      draft: sectionDraft(section, draft),
+      session,
+    });
+    return legacy
+      ? (registration.profile?.legacyDiscovery?.(result) ?? result)
+      : result;
+  }
+
+  return { sections, validateDraft, prepare, action };
 }

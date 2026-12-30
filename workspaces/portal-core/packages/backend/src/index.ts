@@ -10,15 +10,17 @@ import { createBackend } from '@backstage/backend-defaults';
 
 import portalFeatures from './portalFeatures';
 import {
-  portalBootFactory,
+  createPortalBootFactory,
+  createPortalAdminPlugin,
   portalRootConfigFactory,
   verifyPortalSettings,
 } from '@ansible/portal-admin-backend';
+import { portalSettingsRegistration } from './settingsComposition';
 
 const backend = createBackend();
-backend.add(portalBootFactory);
+backend.add(createPortalBootFactory(portalSettingsRegistration));
 backend.add(portalRootConfigFactory);
 backend.add(portalFeatures);
-backend.add(import('@ansible/portal-admin-backend'));
+backend.add(createPortalAdminPlugin(portalSettingsRegistration));
 backend.add(verifyPortalSettings);
 backend.start();

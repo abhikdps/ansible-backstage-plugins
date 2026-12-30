@@ -62,6 +62,7 @@ export type {
   AdminSettingsSaved,
 } from './adminSettings';
 export type {
+  SetupActionResult,
   SetupSettingField,
   SetupSettingsForm,
   SetupSettingsManifest,

@@ -179,11 +179,21 @@ export interface Config {
       };
     };
   };
-  /**
-   * Optional for Git-only content. `baseUrl` and `token` are required at
-   * runtime when an enabled PAH repository is configured.
-   */
   ansible?: {
+    portal?: {
+      settings?: {
+        pah?: {
+          /** Enable the PAH settings contributor.
+           * @visibility frontend
+           */
+          enabled?: boolean;
+        };
+      };
+    };
+    /**
+     * Optional for Git-only content. `baseUrl` and `token` are required at
+     * runtime when an enabled PAH repository is configured.
+     */
     rhaap?: {
       baseUrl?: string;
       token?: string;

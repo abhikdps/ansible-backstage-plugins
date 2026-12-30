@@ -7,6 +7,7 @@ import {
   type LoggerService,
 } from '@backstage/backend-plugin-api';
 import express from 'express';
+import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
 import { DatabaseManager } from '@backstage/backend-defaults/database';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
 import { ConfigReader, type Config } from '@backstage/config';
@@ -17,12 +18,11 @@ import {
 } from '@backstage/config-loader';
 import {
   requireSettingsDatabaseFile,
-  hasCompleteAapConfig,
   isLoopback,
   SETUP_PLUGIN_ID,
 } from '../setup/config';
 import { settingsKey } from './crypto';
-import { settingsOwners } from './owners';
+import { emptySettingsRegistration, settingsOwners } from './owners';
 import { mountAdminSettings } from './adminRouter';
 import {
   migrateSettings,
@@ -35,7 +35,8 @@ import {
 
 type ConfigOrigin = 'environment' | 'file' | 'database';
 
-type PortalBoot = {
+export type PortalBoot = {
+  registration: PortalSettingsRegistration;
   config: Config;
   revision?: string;
   sources?: Record<string, ConfigOrigin>;
@@ -87,16 +88,18 @@ export async function withSettingsDatabase<T>(
 export async function loadPortalBoot(
   source: ConfigSource,
   logger: LoggerService,
+  registration: PortalSettingsRegistration = emptySettingsRegistration,
 ): Promise<PortalBoot> {
   const stream = source.readConfigData();
   const { value } = await stream.next();
   await stream.return();
-  return readPortalBoot(value?.configs ?? [], logger);
+  return readPortalBoot(value?.configs ?? [], logger, registration);
 }
 
 async function readPortalBoot(
   allSources: ConfigSourceData[],
   logger: LoggerService,
+  registration: PortalSettingsRegistration,
 ): Promise<PortalBoot> {
   const sourcesAtBoot = allSources.filter(
     source =>
@@ -106,67 +109,107 @@ async function readPortalBoot(
   );
   const config = ConfigReader.fromConfigs(sourcesAtBoot);
   if (!portalSettingsEnabled(config)) {
-    return { config };
+    return { config, registration };
   }
 
   const environment =
     config.getOptionalString('auth.environment') ?? 'development';
   return withSettingsDatabase(config, logger, async db => {
     const selected = await readSelection(db);
-    if (selected.mode === 'file' && !hasCompleteAapConfig(config)) {
+    const profile = registration.profile;
+    if (
+      selected.mode === 'file' &&
+      profile &&
+      profile.configurationState(config) !== 'complete'
+    ) {
       throw new Error(
-        'Restore the complete operator-file AAP baseline before startup.',
+        'Restore the complete operator-file settings baseline before startup.',
       );
     }
     if (selected.mode !== 'revision') {
-      return { config };
+      return { config, registration };
     }
     const revision = selected.selected_revision;
     if (!revision) {
       throw new Error('Portal settings require a selected revision.');
     }
-    const saved = await readRevision(db, revision, settingsKey());
+    const saved = await readRevision(
+      db,
+      revision,
+      settingsKey(),
+      profile?.decodeLegacy,
+    );
     if (saved.environment !== environment) {
       throw new Error(
         'The selected portal revision belongs to a different OAuth environment.',
       );
     }
 
-    const owners = settingsOwners(sourcesAtBoot, environment);
-    const effective = owners.effective(saved.document);
-    if (!hasCompleteAapConfig(effective)) {
+    const owners = settingsOwners(sourcesAtBoot, environment, registration);
+    for (const section of profile?.requiredSections ?? []) {
+      if (!owners.sections.has(section)) {
+        throw new Error(
+          'Restore the required Portal settings contribution before startup.',
+        );
+      }
+    }
+    if (
+      !registration.owners.length &&
+      Object.keys(saved.document).some(
+        key => !['version', 'setupContributions'].includes(key),
+      )
+    ) {
       throw new Error(
-        'The selected portal revision and operator configuration do not supply a complete AAP configuration.',
+        'Load the Portal settings owner catalog before projecting this revision.',
+      );
+    }
+    const projection = owners.project(saved.document, section => {
+      logger.warn('Saved settings contribution is inactive.', { section });
+    });
+    const effective = ConfigReader.fromConfigs([projection, ...sourcesAtBoot]);
+    if (profile && profile.configurationState(effective) !== 'complete') {
+      throw new Error(
+        'The selected portal revision and operator configuration do not supply a complete sign-in configuration.',
       );
     }
 
     const sources: Record<string, ConfigOrigin> = {};
-    for (const paths of Object.values(owners.aapPaths)) {
+    for (const { paths } of owners.sections.values()) {
       for (const path of paths) {
         const sourceType = owners.field([path]).source;
         sources[path] = sourceType === 'default' ? 'database' : sourceType;
       }
     }
+
     return {
       config: effective,
       revision,
       sources,
       operatorSources: sourcesAtBoot,
-      projection: owners.project(saved.document),
+      projection,
+      registration,
     };
   });
 }
 
-export const portalBootFactory = createServiceFactory({
-  service: portalBootRef,
-  deps: {},
-  async factory() {
-    const logger = WinstonLogger.create({
-      meta: { service: 'portal-settings-bootstrap' },
-    });
-    return loadPortalBoot(ConfigSources.default({ watch: false }), logger);
-  },
-});
+export function createPortalBootFactory(
+  registration: PortalSettingsRegistration,
+) {
+  return createServiceFactory({
+    service: portalBootRef,
+    deps: {},
+    async factory() {
+      const logger = WinstonLogger.create({
+        meta: { service: 'portal-settings-bootstrap' },
+      });
+      return loadPortalBoot(
+        ConfigSources.default({ watch: false }),
+        logger,
+        registration,
+      );
+    },
+  });
+}
 
 export const portalRootConfigFactory = createServiceFactory({
   service: coreServices.rootConfig,
@@ -242,6 +285,7 @@ export function createRunningSettingsPlugin(
               operatorSources,
               logger,
               localRestart,
+              registration: boot.registration,
               environment:
                 boot.config.getOptionalString('auth.environment') ??
                 'development',

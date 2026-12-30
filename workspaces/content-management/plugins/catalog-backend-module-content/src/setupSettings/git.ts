@@ -15,7 +15,7 @@ import {
   type Patch,
   type SetupProviderBinding,
   type Values,
-} from './forms';
+} from '@ansible/portal-plugin-node';
 
 function configuredGitSources(config: Config, path: string) {
   return (['github', 'gitlab'] as const).flatMap(kind =>
@@ -93,6 +93,7 @@ export function gitBinding(
   }
   return {
     form,
+    paths: [path],
     project(values) {
       const result: Patch[] = [];
       const submitted = values.sources as Values[] | undefined;

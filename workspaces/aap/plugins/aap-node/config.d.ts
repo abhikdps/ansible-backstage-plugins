@@ -16,6 +16,14 @@
 
 export interface Config {
   ansible?: {
+    portal?: {
+      onboarding?: {
+        /** Deployment-owned exact AAP base URLs allowed for live setup validation. */
+        allowedAapUrls?: string[];
+        /** Permit unverified AAP TLS in delegated supervised loopback setup. */
+        allowUnverifiedAapTls?: boolean;
+      };
+    };
     /**
      * Configuration for RHAAP (Red Hat Ansible Automation Platform)
      * @visibility backend

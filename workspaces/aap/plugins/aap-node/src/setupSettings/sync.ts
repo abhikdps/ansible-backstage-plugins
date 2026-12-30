@@ -16,7 +16,7 @@ import {
   type IsLocked,
   type Patch,
   type SetupProviderBinding,
-} from './forms';
+} from '@ansible/portal-plugin-node';
 
 export function aapSyncBinding(
   config: Config,
@@ -57,7 +57,8 @@ export function aapSyncBinding(
     isLocked,
   );
   return {
-    form,
+    form: { ...form, defaultExpanded: identity },
+    paths: [path],
     project(values) {
       const result: Patch[] = [];
       const nextEnabled = values.enabled ?? enabled;

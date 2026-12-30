@@ -1,19 +1,22 @@
-import { aapConnectionPaths } from '@ansible/aap-common';
-import {
-  pahRepositoryPath,
-  pahSettingsEnabledKey,
-} from '@ansible/automation-content-common';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigReader, type Config } from '@backstage/config';
 import type { ConfigSourceData } from '@backstage/config-loader';
 import type { AdminSettingsState } from '@ansible/portal-extension-common';
-import type { SettingsDocument } from './store';
-import { readSetupManifests } from './setupManifests';
 import {
   InvalidSetupSettings,
-  projectSchedule,
-  providerSetupBindings,
+  operatorLock,
+  type PortalSettingsRegistration,
+  type SettingsAdminBinding,
+  type SettingsOwner,
+  type SettingsRevision,
   type SetupProviderBinding,
-} from './providerSetup';
+  type Values,
+} from '@ansible/portal-plugin-node';
+import { readSetupManifests } from './setupManifests';
+
+export const emptySettingsRegistration: PortalSettingsRegistration = {
+  owners: [],
+};
 
 function hasDeclaration(data: unknown, path: string) {
   let value = data;
@@ -21,196 +24,313 @@ function hasDeclaration(data: unknown, path: string) {
     if (value === null) return true;
     if (typeof value !== 'object' || !value || !Object.hasOwn(value, segment))
       return false;
-    value = (value as Record<string, unknown>)[segment];
+    value = (value as Values)[segment];
   }
   return value !== undefined;
 }
 
-function writeConfigValue(
-  data: Record<string, unknown>,
-  path: string,
-  value: unknown,
-) {
-  const [key, ...rest] = path.split('.');
+function writeConfigValue(data: Values, path: string, value: unknown) {
+  const segments = path.split('.');
+  const key = segments.pop()!;
   let parent = data;
-  let segment = key;
-  for (const next of rest) {
-    parent = (parent[segment] ??= {}) as Record<string, unknown>;
-    segment = next;
-  }
-  parent[segment] = value;
+  for (const segment of segments) parent = (parent[segment] ??= {}) as Values;
+  parent[key] = value;
 }
+
+function ownsPath(root: string, path: string) {
+  return root === path || path.startsWith(`${root}.`);
+}
+
+function validPath(path: string) {
+  return path
+    .split('.')
+    .every(
+      key =>
+        key && !Object.hasOwn(Object.prototype, key) && key !== 'prototype',
+    );
+}
+
+const deploymentPaths = [
+  'app',
+  'backend',
+  'auth.environment',
+  'permission',
+  'ansible.portal.onboarding',
+  'ansible.portal.settings.projectedRevision',
+];
+
+type RegisteredSection = SetupProviderBinding & {
+  owner: SettingsOwner;
+  version: number;
+};
+type RegisteredAdminBinding = SettingsAdminBinding & { owner: SettingsOwner };
 
 export function settingsOwners(
   sources: ConfigSourceData[],
   environment: string,
+  registration: PortalSettingsRegistration,
+  localDev = false,
 ) {
   const operator = ConfigReader.fromConfigs(sources);
-  const root = operator.has('catalog.providers.content')
-    ? 'catalog.providers.content'
-    : 'catalog.providers.rhaap';
-  const repositoriesPath = pahRepositoryPath(root, environment);
-  const pahEnabledPath = `${root}.${environment}.sync.pahCollections.enabled`;
-  const pahSchedulePath = `${root}.${environment}.sync.pahCollections.schedule`;
-  const aapOwner =
-    operator.has('catalog.providers.aap') ||
-    !operator.has('catalog.providers.rhaap')
-      ? 'aap'
-      : 'rhaap';
-  const pahEnabled =
-    operator.getOptionalBoolean(pahSettingsEnabledKey) ?? false;
-
   function field(paths: string[]): AdminSettingsState['fields'][string] {
     const declarations = sources.filter(source =>
       paths.some(path => hasDeclaration(source.data, path)),
     );
-    if (declarations.some(source => source.context === 'env')) {
+    if (declarations.some(source => source.context === 'env'))
       return { source: 'environment', locked: true };
-    }
-    if (declarations.length) {
-      return { source: 'file', locked: true };
-    }
+    if (declarations.length) return { source: 'file', locked: true };
     return { source: 'database', locked: false };
   }
 
-  function providerBindings(): SetupProviderBinding[] {
-    return providerSetupBindings(
-      operator,
-      `catalog.providers.${aapOwner}.${environment}`,
-      `${root}.${environment}`,
-      path => field([path]).locked,
+  const owners = registration.owners.map(factory =>
+    factory({ config: operator, environment, localDev, field }),
+  );
+  const sections = new Map<string, RegisteredSection>();
+  const admin = new Map<string, RegisteredAdminBinding>();
+  const legacyKeys = new Set<string>();
+  const ownerIds = new Set<string>();
+  const declaredPaths: string[] = [];
+
+  function add(
+    owner: SettingsOwner,
+    binding: SetupProviderBinding,
+    version = binding.version ?? 1,
+  ) {
+    if (
+      sections.has(binding.form.id) ||
+      !binding.paths.length ||
+      !Number.isSafeInteger(version) ||
+      version < 1
+    ) {
+      throw new Error('Invalid or duplicate Portal setup section.');
+    }
+    for (const path of binding.paths) {
+      if (
+        !validPath(path) ||
+        deploymentPaths.some(
+          root => ownsPath(root, path) || ownsPath(path, root),
+        ) ||
+        declaredPaths.some(
+          claim => ownsPath(claim, path) || ownsPath(path, claim),
+        )
+      ) {
+        throw new Error(
+          'Portal settings contributions declare overlapping or invalid configuration paths.',
+        );
+      }
+      declaredPaths.push(path);
+    }
+    sections.set(binding.form.id, { ...binding, owner, version });
+  }
+
+  for (const owner of owners) {
+    if (!owner) continue;
+    if (ownerIds.has(owner.id))
+      throw new Error('Duplicate Portal settings owner.');
+    ownerIds.add(owner.id);
+    for (const key of owner.legacyKeys ?? []) {
+      if (
+        legacyKeys.has(key) ||
+        !validPath(key) ||
+        key.includes('.') ||
+        ['version', 'setupContributions'].includes(key)
+      ) {
+        throw new Error('Invalid or duplicate Portal settings revision key.');
+      }
+      legacyKeys.add(key);
+    }
+    for (const binding of owner.sections) add(owner, binding);
+    for (const binding of owner.admin ?? []) {
+      for (const operation of [
+        binding.settings.getOperationId,
+        binding.settings.saveOperationId,
+      ]) {
+        if (admin.has(operation))
+          throw new Error('Duplicate Portal settings operation.');
+        admin.set(operation, { ...binding, owner });
+      }
+    }
+  }
+
+  for (const manifest of readSetupManifests(operator).values()) {
+    const deployed = operator.getOptionalConfig(manifest.path)?.get() as
+      | Values
+      | undefined;
+    const isLocked = field([manifest.path]).locked;
+    const values: Values = {};
+    const locked: Record<string, string> = {};
+    for (const [key, spec] of Object.entries(manifest.schema.properties)) {
+      if (isLocked) locked[key] = operatorLock;
+      if (
+        !manifest.secretFields?.includes(key) &&
+        spec.type !== 'array' &&
+        deployed &&
+        Object.hasOwn(deployed, key)
+      ) {
+        values[key] = deployed[key];
+      }
+    }
+    const { id, title, category, schema, secretFields } = manifest;
+    add(
+      { id: manifest.owner, sections: [] },
+      {
+        form: { id, title, category, schema, secretFields, values, locked },
+        paths: [manifest.path],
+        project: submitted => [[manifest.path, submitted]],
+      },
+      manifest.version,
     );
   }
 
-  function project(document: SettingsDocument): ConfigSourceData {
-    const { baseUrl, token, clientId, clientSecret, checkSSL, oauthCheckSSL } =
-      document.aap;
-    const values: ConfigSourceData = {
-      context: 'portal-settings',
-      data: {
-        ansible: {
-          rhaap: {
-            baseUrl,
-            token,
-            ...(checkSSL !== undefined && { checkSSL }),
-          },
-        },
-        auth: {
-          providers: {
-            rhaap: {
-              [environment]: {
-                host: baseUrl,
-                clientId,
-                clientSecret,
-                ...(oauthCheckSSL !== undefined && { checkSSL: oauthCheckSSL }),
-              },
-            },
-          },
-        },
+  for (const binding of sections.values()) {
+    const targets = [...(binding.dependencies ?? [])];
+    if (binding.form.action) targets.push(binding.form.action.provides);
+    if (targets.some(id => sections.get(id)?.owner !== binding.owner)) {
+      throw new Error(
+        'A Portal setup action or dependency references a section outside its owner.',
+      );
+    }
+  }
+
+  function patches(binding: RegisteredSection, values: Values) {
+    return binding.project(values).filter(([path, value]) => {
+      if (
+        !validPath(path) ||
+        !binding.paths.some(claim => ownsPath(claim, path))
+      ) {
+        throw new Error(
+          'Portal settings contribution wrote outside its declared configuration paths.',
+        );
+      }
+      return value !== undefined;
+    });
+  }
+
+  function project(
+    document: SettingsRevision,
+    onInactive?: (section: string) => void,
+    frontend = false,
+  ): ConfigSourceData {
+    const data: ConfigSourceData['data'] = {};
+    for (const binding of sections.values()) {
+      if (frontend && !binding.frontendPaths?.length) continue;
+      const saved = document.setupContributions?.[binding.form.id];
+      const required = registration.profile?.requiredSections.includes(
+        binding.form.id,
+      );
+      const versioned =
+        saved?.version === binding.version ? saved.values : undefined;
+      const stored = binding.storage
+        ? binding.storage.read(document)
+        : versioned;
+      if (!stored) {
+        if (saved && !binding.storage) onInactive?.(binding.form.id);
+        continue;
+      }
+      const editable = binding.storage
+        ? stored
+        : Object.fromEntries(
+            Object.entries(stored).filter(
+              ([key]) => !Object.hasOwn(binding.form.locked, key),
+            ),
+          );
+      if (!Object.keys(editable).length) continue;
+      try {
+        for (const [path, value] of patches(binding, editable)) {
+          // Lower-priority projection preserves existing file and environment values.
+          if (
+            frontend &&
+            (!binding.frontendPaths?.includes(path) ||
+              !['boolean', 'number'].includes(typeof value))
+          )
+            continue;
+          if (!field([path]).locked) writeConfigValue(data, path, value);
+        }
+      } catch (error) {
+        if (!(error instanceof InvalidSetupSettings) || required) throw error;
+        onInactive?.(binding.form.id);
+      }
+    }
+    for (const section of Object.keys(document.setupContributions ?? {})) {
+      if (!sections.has(section)) onInactive?.(section);
+    }
+    return { context: 'portal-settings', data };
+  }
+
+  function saveSection(
+    document: SettingsRevision,
+    binding: RegisteredSection,
+    values: Values,
+  ) {
+    patches(binding, values);
+    if (binding.storage) {
+      const legacy = binding.storage.write(values);
+      if (
+        Object.keys(legacy).some(
+          key => !binding.owner.legacyKeys?.includes(key),
+        )
+      ) {
+        throw new Error(
+          'Portal settings contribution wrote outside its declared revision keys.',
+        );
+      }
+      return { ...document, ...legacy };
+    }
+    return {
+      ...document,
+      setupContributions: {
+        ...document.setupContributions,
+        [binding.form.id]: { version: binding.version, values },
       },
     };
-    const pah = document.pah;
-    if (
-      pahEnabled &&
-      (pah ||
-        document.pahSyncEnabled !== undefined ||
-        document.pahDefaultSchedule)
-    ) {
-      const owner = root === 'catalog.providers.content' ? 'content' : 'rhaap';
-      values.data.catalog = {
-        providers: {
-          [owner]: {
-            [environment]: {
-              sync: {
-                pahCollections: {
-                  ...(document.pahSyncEnabled !== undefined && {
-                    enabled: document.pahSyncEnabled,
-                  }),
-                  ...(document.pahDefaultSchedule && {
-                    schedule: projectSchedule(document.pahDefaultSchedule),
-                  }),
-                  ...(pah && {
-                    repositories: pah.map(repository =>
-                      'frequency' in repository
-                        ? {
-                            name: repository.name,
-                            schedule: projectSchedule(repository),
-                          }
-                        : { name: repository.name },
-                    ),
-                  }),
-                },
-              },
-            },
-          },
-        },
-      };
-    }
-    if (document.identity) {
-      const catalog = values.data.catalog as
-        | { providers: Record<string, Record<string, object>> }
-        | undefined;
-      const providers = catalog?.providers ?? {};
-      providers[aapOwner] = {
-        ...providers[aapOwner],
-        [environment]: {
-          ...providers[aapOwner]?.[environment],
-          ...document.identity,
-        },
-      };
-      values.data.catalog = { ...catalog, providers };
-    }
-    const contributions: NonNullable<SettingsDocument['setupContributions']> =
-      document.setupContributions ?? {};
-    if (Object.keys(contributions).length) {
-      for (const { form, project: projectContribution } of providerBindings()) {
-        const saved = contributions[form.id];
-        if (saved?.version !== 1) continue;
-        const editable = Object.fromEntries(
-          Object.entries(saved.values).filter(
-            ([key]) => !Object.hasOwn(form.locked, key),
-          ),
-        );
-        if (!Object.keys(editable).length) continue;
-        try {
-          for (const [path, value] of projectContribution(editable)) {
-            writeConfigValue(values.data, path, value);
-          }
-        } catch (error) {
-          // An operator can revoke a connection or change a source lock
-          // between revisions. Keep that change authoritative at startup.
-          if (!(error instanceof InvalidSetupSettings)) throw error;
-        }
-      }
-    }
-    const pluginSettings: Record<string, Record<string, unknown>> = {};
-    for (const manifest of readSetupManifests(operator).values()) {
-      const saved = document.setupContributions?.[manifest.id];
+  }
+
+  const effective = (document: SettingsRevision): Config =>
+    ConfigReader.fromConfigs([project(document), ...sources]);
+
+  function updateAdmin(
+    binding: RegisteredAdminBinding,
+    document: SettingsRevision,
+    patch: Values,
+  ) {
+    const updated = binding.update({ document, field, effective }, patch);
+    const keys = new Set([...Object.keys(document), ...Object.keys(updated)]);
+    keys.delete('setupContributions');
+    for (const key of keys) {
       if (
-        saved?.version === manifest.version &&
-        !field([manifest.path]).locked
+        !isDeepStrictEqual(document[key], updated[key]) &&
+        !binding.owner.legacyKeys?.includes(key)
       ) {
-        (pluginSettings[manifest.owner] ??= {})[manifest.configKey] =
-          saved.values;
+        throw new Error(
+          'Portal settings operation wrote outside its declared revision keys.',
+        );
       }
     }
-    if (Object.keys(pluginSettings).length) {
-      (values.data.ansible as Record<string, unknown>).pluginSettings =
-        pluginSettings;
+    const before = document.setupContributions ?? {};
+    const after = updated.setupContributions ?? {};
+    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (
+        !isDeepStrictEqual(before[id], after[id]) &&
+        sections.get(id)?.owner !== binding.owner
+      ) {
+        throw new Error(
+          'Portal settings operation wrote outside its registered sections.',
+        );
+      }
     }
-    return values;
+    return updated;
   }
 
   return {
-    aapPaths: aapConnectionPaths(environment),
-    repositoriesPath,
-    pahEnabledPath,
-    pahSchedulePath,
-    pahEnabled,
-    providerBindings,
-    project,
-    effective: (document: SettingsDocument): Config =>
-      ConfigReader.fromConfigs([project(document), ...sources]),
+    sections,
+    admin,
     field,
+    validateProjection: patches,
+    saveSection,
+    updateAdmin,
+    project,
+    projectFrontend: (document: SettingsRevision) =>
+      project(document, undefined, true).data,
+    effective,
   };
 }

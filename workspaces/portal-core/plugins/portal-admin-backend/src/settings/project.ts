@@ -3,8 +3,11 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { ConfigSources } from '@backstage/config-loader';
 import { WinstonLogger } from '@backstage/backend-defaults/rootLogger';
 import { loadPortalBoot } from './bootstrap';
+import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
 
-async function main() {
+export async function projectPortalSettings(
+  registration: PortalSettingsRegistration,
+) {
   const output = process.env.PORTAL_SETTINGS_OUTPUT;
   if (!output || !isAbsolute(output)) {
     throw new Error(
@@ -17,6 +20,7 @@ async function main() {
   const boot = await loadPortalBoot(
     ConfigSources.default({ watch: false }),
     logger,
+    registration,
   );
   if (!boot.revision || !boot.projection)
     throw new Error('There is no selected Portal settings revision.');
@@ -41,10 +45,3 @@ async function main() {
     revision: boot.revision,
   });
 }
-
-main().catch(error => {
-  process.stderr.write(
-    `${error instanceof Error ? error.message : 'Portal settings projection failed.'}\n`,
-  );
-  process.exitCode = 1;
-});

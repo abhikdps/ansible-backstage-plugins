@@ -15,7 +15,7 @@ import {
   type Patch,
   type SetupProviderBinding,
   type Values,
-} from './forms';
+} from '@ansible/portal-plugin-node';
 
 const ociRoot = 'catalog.providers.automationContent';
 
@@ -70,6 +70,7 @@ export function ociBinding(
 
   return {
     form,
+    paths: [ociRoot],
     project(values) {
       const result: Patch[] = [];
       if (typeof values.owner === 'string' && values.owner.trim()) {

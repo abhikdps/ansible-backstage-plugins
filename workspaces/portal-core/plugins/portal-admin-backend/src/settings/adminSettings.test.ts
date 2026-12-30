@@ -4,6 +4,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { aapConnectionSettings } from '@ansible/aap-common';
+import {
+  aapSettingsOwner,
+  aapSetupProfile,
+} from '@ansible/aap-node/setupSettings';
+import { contentManagementSettingsOwner } from '@ansible/backstage-plugin-catalog-backend-module-content/setupSettings';
 import { pahRepositorySettings } from '@ansible/automation-content-common';
 import { readAapApiEntityConfigs } from '@ansible/backstage-plugin-catalog-backend-module-aap';
 import { readPahProviderConfigs } from '@ansible/backstage-plugin-catalog-backend-module-content';
@@ -23,7 +28,7 @@ import { StaticConfigSource } from '@backstage/config-loader';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import request from 'supertest';
 import {
-  loadPortalBoot,
+  loadPortalBoot as loadBoot,
   portalBootRef,
   verifyPortalSettings,
   withSettingsDatabase,
@@ -40,6 +45,13 @@ import {
   transitionLocalRestart,
   verifyRevision,
 } from './store';
+
+const registration = {
+  profile: aapSetupProfile,
+  owners: [aapSettingsOwner, contentManagementSettingsOwner],
+};
+const loadPortalBoot: typeof loadBoot = (source, logger) =>
+  loadBoot(source, logger, registration);
 
 const initial = {
   baseUrl: 'https://aap.example.test',
@@ -161,7 +173,12 @@ it('applies both contributors across restarts and filters PAH when disabled', as
       async db => {
         await migrateSettings(db);
         await db.transaction(trx =>
-          saveSetupRevision(trx, 'development', initial, key),
+          saveSetupRevision(
+            trx,
+            'development',
+            { version: 2, aap: initial },
+            key,
+          ),
         );
       },
     );
@@ -423,7 +440,7 @@ it('applies both contributors across restarts and filters PAH when disabled', as
       await transitionLocalRestart(db, applying, 'applied');
       await expect(restoreVerifiedSignIn(db)).resolves.toBe(savedRevision);
       expect(await readLocalRestart(db)).toBeUndefined();
-      expect(document.aap.clientId).toBe('updated-client');
+      expect(document.aap).toMatchObject({ clientId: 'updated-client' });
     });
   } finally {
     if (oldKey === undefined) delete process.env.BACKEND_SECRET;

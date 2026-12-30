@@ -71,3 +71,6 @@ export * from './catalogEntityProviders';
 // Shared catalog authorization and read-only contributor status.
 export * from './catalog/authorization';
 export * from './catalogStatus';
+
+// Bootstrap-safe setup and administration contributor contracts.
+export * from './setupSettings';

@@ -1,24 +1,15 @@
-import type { AapSetupConnection } from '@ansible/aap-common';
-import type { PahScheduleEdit } from '@ansible/automation-content-common';
+import type {
+  SettingsRevision,
+  SetupProfile,
+  Values,
+} from '@ansible/portal-plugin-node';
 import type { AdminSettingsRestart } from '@ansible/portal-extension-common';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '@backstage/backend-plugin-api';
 import { decryptSettings, encryptSettings } from './crypto';
 
 export type SettingsDb = Awaited<ReturnType<DatabaseService['getClient']>>;
-export type AapSettings = AapSetupConnection;
-export type SettingsDocument = {
-  version: 2;
-  aap: AapSettings;
-  identity?: { orgs: string[]; multiOrgEnabled: boolean };
-  pah?: (PahScheduleEdit | { name: string })[];
-  pahSyncEnabled?: boolean;
-  pahDefaultSchedule?: Omit<PahScheduleEdit, 'name'>;
-  setupContributions?: Record<
-    string,
-    { version: number; values: Record<string, unknown> }
-  >;
-};
+export type SettingsDocument = SettingsRevision;
 
 const revisions = 'portal_config_revisions';
 const selection = 'portal_config_selection';
@@ -135,42 +126,46 @@ export async function readSelection(
   return state;
 }
 
-export async function readRevision(db: SettingsDb, id: string, key: Buffer) {
+export async function readRevision(
+  db: SettingsDb,
+  id: string,
+  key: Buffer,
+  decodeLegacy?: SetupProfile['decodeLegacy'],
+) {
   const row = await db<Revision>(revisions).where({ id }).first();
   if (!row) {
     throw new Error('The selected portal settings revision is missing.');
   }
-  const payload: AapSettings | SettingsDocument = JSON.parse(
+  const payload: Values = JSON.parse(
     decryptSettings(key, id, row.encrypted_config),
   );
-  const document: SettingsDocument =
-    'version' in payload ? payload : { version: 2, aap: payload };
-  if (document.version !== 2) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('Unsupported portal settings revision format.');
   }
-  return { environment: row.environment, document };
+  const document =
+    'version' in payload
+      ? payload
+      : decodeLegacy && { ...decodeLegacy(payload), version: 2 };
+  if (document?.version !== 2) {
+    throw new Error('Unsupported portal settings revision format.');
+  }
+  return {
+    environment: row.environment,
+    document: document as SettingsRevision,
+  };
 }
 
 export async function saveSetupRevision(
   transaction: SettingsDb,
   environment: string,
-  settings: AapSettings,
+  document: SettingsRevision,
   key: Buffer,
-  identity?: SettingsDocument['identity'],
-  contributions?: Pick<
-    SettingsDocument,
-    'pah' | 'pahSyncEnabled' | 'pahDefaultSchedule' | 'setupContributions'
-  >,
 ) {
   const id = randomUUID();
   await transaction(revisions).insert({
     id,
     environment,
-    encrypted_config: encryptSettings(
-      key,
-      id,
-      JSON.stringify({ version: 2, aap: settings, identity, ...contributions }),
-    ),
+    encrypted_config: encryptSettings(key, id, JSON.stringify(document)),
     created_at: Date.now(),
   });
   const updated = await transaction(selection)
@@ -306,7 +301,7 @@ export async function restoreVerifiedSignIn(db: SettingsDb) {
       state.oauth_verified_revision === state.selected_revision
     ) {
       throw new SettingsConflict(
-        'There is no earlier revision with a verified AAP sign-in.',
+        'There is no earlier revision with a verified sign-in.',
       );
     }
     const updated = await transaction(selection)
@@ -358,7 +353,7 @@ export async function recoverSettings(
     }
     if (action === 'file' && !hasFileBaseline) {
       throw new SettingsConflict(
-        'A complete operator-file AAP configuration is required.',
+        'A complete operator-file configuration is required.',
       );
     }
     if (

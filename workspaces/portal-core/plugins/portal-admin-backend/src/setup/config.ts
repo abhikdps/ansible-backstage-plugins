@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { Config } from '@backstage/config';
+import type { SetupProfile } from '@ansible/portal-plugin-node';
 
 export const SETUP_PLUGIN_ID = 'portal-admin';
 export const SETUP_PATH = `/api/${SETUP_PLUGIN_ID}/setup`;
@@ -10,32 +11,13 @@ export interface LocalSetup {
   origin: string;
   enrollment: { token: string; expiresAt: number };
   wizard?: {
-    allowedAapUrls: string[];
     localDev: boolean;
     appUrl: string;
-    callbackUrl: string;
   };
 }
 
 export function isLoopback(host: string) {
   return ['127.0.0.1', '::1', '[::1]'].includes(host);
-}
-
-const providerFields = ['host', 'clientId', 'clientSecret'];
-
-function aapConnection(config: Config) {
-  return ['baseUrl', 'token'].map(key =>
-    config.getOptionalString(`ansible.rhaap.${key}`),
-  );
-}
-
-export function hasCompleteAapConfig(config: Config) {
-  const environment =
-    config.getOptionalString('auth.environment') ?? 'development';
-  const oauth = providerFields.map(key =>
-    config.getOptionalString(`auth.providers.rhaap.${environment}.${key}`),
-  );
-  return [...aapConnection(config), ...oauth].every(value => value?.trim());
 }
 
 export function checkLocalSettingsDatabase(config: Config) {
@@ -77,26 +59,18 @@ export async function requireSettingsDatabaseFile(config: Config) {
 
 export async function readLocalSetup(
   config: Config,
+  profile?: SetupProfile,
 ): Promise<LocalSetup | undefined> {
   const settings = config.getOptionalConfig('ansible.portal.onboarding');
   if (!settings?.getOptionalBoolean('enabled')) {
     return undefined;
   }
 
-  if (hasCompleteAapConfig(config)) {
-    return undefined;
-  }
-  const providers = config.getOptionalConfig('auth.providers.rhaap');
-  const hasOAuth = providers
-    ?.keys()
-    .some(environment =>
-      [...providerFields, 'tokenHost', 'callbackUrl'].some(key =>
-        providers.has(`${environment}.${key}`),
-      ),
-    );
-  if (aapConnection(config).some(value => value !== undefined) || hasOAuth) {
+  const state = profile?.configurationState(config);
+  if (state === 'complete') return undefined;
+  if (state === 'partial') {
     throw new Error(
-      'Resolve the existing AAP configuration before onboarding.',
+      'Resolve the existing sign-in configuration before onboarding.',
     );
   }
   if (!settings.getOptionalBoolean('freshInstall')) {
@@ -105,12 +79,12 @@ export async function readLocalSetup(
 
   const baseUrl = new URL(config.getString('backend.baseUrl'));
   const listener = config.getOptionalString('backend.listen.host');
-  const allowedAapUrls = settings.getOptionalStringArray('allowedAapUrls');
+  const approvedRemote = profile?.permitsRemoteSetup(config) ?? false;
   const localDev = settings.getOptionalBoolean('localDev') ?? false;
   const local =
     !!listener && isLoopback(listener) && isLoopback(baseUrl.hostname);
   if (
-    (!local && !(allowedAapUrls?.length && baseUrl.protocol === 'https:')) ||
+    (!local && !(approvedRemote && baseUrl.protocol === 'https:')) ||
     !['http:', 'https:'].includes(baseUrl.protocol) ||
     baseUrl.pathname !== '/' ||
     baseUrl.username ||
@@ -119,7 +93,7 @@ export async function readLocalSetup(
     baseUrl.hash
   ) {
     throw new Error(
-      'Use a loopback listener or HTTPS with deployment-approved AAP URLs.',
+      'Use a loopback listener or HTTPS with deployment-approved connection URLs.',
     );
   }
 
@@ -163,8 +137,6 @@ export async function readLocalSetup(
         'Use a 32-byte base64url enrollment token and an expiry within one hour.',
       );
     }
-    const environment =
-      config.getOptionalString('auth.environment') ?? 'development';
     const appUrl = new URL(
       config.getOptionalString('app.baseUrl') ?? baseUrl.origin,
     );
@@ -172,11 +144,11 @@ export async function readLocalSetup(
       localDev &&
       (!local ||
         !isLoopback(appUrl.hostname) ||
-        allowedAapUrls?.length ||
+        approvedRemote ||
         process.env.NODE_ENV === 'production')
     ) {
       throw new Error(
-        'Supervised onboarding requires loopback Portal URLs and selects the AAP gateway in the wizard.',
+        'Supervised onboarding requires loopback Portal URLs and a connection selected in the wizard.',
       );
     }
     if (
@@ -192,16 +164,8 @@ export async function readLocalSetup(
     return {
       origin: baseUrl.origin,
       enrollment: { token, expiresAt: expires },
-      ...((localDev || allowedAapUrls?.length) && {
-        wizard: {
-          allowedAapUrls: allowedAapUrls ?? [],
-          localDev,
-          appUrl: appUrl.href,
-          callbackUrl:
-            config.getOptionalString(
-              `auth.providers.rhaap.${environment}.callbackUrl`,
-            ) ?? new URL('/api/auth/rhaap/handler/frame', baseUrl).href,
-        },
+      ...((localDev || approvedRemote) && {
+        wizard: { localDev, appUrl: appUrl.href },
       }),
     };
   } finally {

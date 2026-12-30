@@ -78,6 +78,11 @@ yarn start:fresh --base-config ./app-config.wizard.yaml
   to delegate the active list to setup. Keep credentials and certificate trust
   with the deployment. A configured `registries` list, including an empty list,
   takes precedence over the wizard.
+- For Content Development, leave `ansible.ee.usePopupOAuth` unset to edit
+  **Execution Environment publishing** during setup. The local supervisor
+  makes the saved boolean available to the frontend on restart. Set
+  `ansible.content-development.enabled: false` to suppress this contributor and
+  its saved projection. Existing revisions remain available when it is enabled again.
 
 ```yaml
 catalog:

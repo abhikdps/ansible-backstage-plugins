@@ -5,6 +5,8 @@ import {
 } from '@backstage/backend-plugin-api';
 import { ConfigSources } from '@backstage/config-loader';
 import type { Config } from '@backstage/config';
+import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
+import { emptySettingsRegistration } from './settings/owners';
 import { readLocalSetup } from './setup/config';
 import { createSetupPlugin } from './setup/plugin';
 import {
@@ -32,39 +34,56 @@ function matchesProjection(
 
 export { readLocalSetup };
 export {
-  portalBootFactory,
+  createPortalBootFactory,
   portalRootConfigFactory,
   portalSettingsEnabled,
   verifyPortalSettings,
 } from './settings/bootstrap';
 
-export default createBackendFeatureLoader({
-  deps: { config: coreServices.rootConfig, logger: coreServices.rootLogger },
-  async *loader({ config, logger }) {
-    const projected = config.getOptionalString(
-      'ansible.portal.settings.projectedRevision',
-    );
-    if (projected) {
-      const boot = await loadPortalBoot(
-        ConfigSources.default({ watch: false }),
-        logger,
+export function createPortalAdminPlugin(
+  registration: PortalSettingsRegistration,
+) {
+  return createBackendFeatureLoader({
+    deps: { config: coreServices.rootConfig, logger: coreServices.rootLogger },
+    async *loader({ config, logger }) {
+      const projected = config.getOptionalString(
+        'ansible.portal.settings.projectedRevision',
       );
-      if (boot.revision !== projected || !boot.projection) {
-        throw new Error(
-          'Regenerate the Portal settings file from the selected revision.',
+      if (projected) {
+        const boot = await loadPortalBoot(
+          ConfigSources.default({ watch: false }),
+          logger,
+          registration,
         );
+        if (boot.revision !== projected || !boot.projection) {
+          throw new Error(
+            'Regenerate the Portal settings file from the selected revision.',
+          );
+        }
+        if (!matchesProjection(config, boot.config, boot.projection.data)) {
+          throw new Error(
+            'The projected settings file does not match the effective Portal revision.',
+          );
+        }
+        const feature = createRunningSettingsPlugin(boot);
+        if (feature) yield feature;
+        return;
       }
-      if (!matchesProjection(config, boot.config, boot.projection.data)) {
-        throw new Error(
-          'The projected settings file does not match the effective Portal revision.',
-        );
-      }
-      const feature = createRunningSettingsPlugin(boot);
-      if (feature) yield feature;
-      return;
-    }
 
-    const setup = await readLocalSetup(config);
-    if (setup) yield createSetupPlugin(setup);
-  },
-});
+      // A stock host supplies its install catalog before enrolling a setup
+      // session. The bundled product already passes its registration here.
+      if (
+        !registration.profile &&
+        !registration.owners.length &&
+        !config
+          .getOptionalConfigArray('ansible.portal.onboarding.contributions')
+          ?.some(entry => entry.getOptionalBoolean('enabled') !== false)
+      )
+        return;
+      const setup = await readLocalSetup(config, registration.profile);
+      if (setup) yield createSetupPlugin(setup, registration);
+    },
+  });
+}
+
+export default createPortalAdminPlugin(emptySettingsRegistration);

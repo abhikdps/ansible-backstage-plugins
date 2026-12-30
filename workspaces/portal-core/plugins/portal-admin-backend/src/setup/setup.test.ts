@@ -29,11 +29,16 @@ import {
   runWithCatalogProvidersConfigRoot,
 } from '@ansible/backstage-plugin-catalog-backend-module-content/catalogConfiguration';
 import request from 'supertest';
-import portalAdmin from '../index';
-import { readLocalSetup, SETUP_PATH } from './config';
+import { createPortalAdminPlugin } from '../index';
+import {
+  aapSettingsOwner,
+  aapSetupProfile,
+} from '@ansible/aap-node/setupSettings';
+import { contentManagementSettingsOwner } from '@ansible/backstage-plugin-catalog-backend-module-content/setupSettings';
+import { readLocalSetup as readSetup, SETUP_PATH } from './config';
 import { setupForms } from './contributions';
 import {
-  loadPortalBoot,
+  loadPortalBoot as loadBoot,
   portalBootRef,
   verifyPortalSettings,
   withSettingsDatabase,
@@ -41,10 +46,22 @@ import {
 import { encryptSettings } from '../settings/crypto';
 import { settingsOwners } from '../settings/owners';
 import {
+  migrateSettings,
+  readRevision,
   readSelection,
   recoverSettings,
   verifyRevision,
 } from '../settings/store';
+
+const registration = {
+  profile: aapSetupProfile,
+  owners: [aapSettingsOwner, contentManagementSettingsOwner],
+};
+const portalAdmin = createPortalAdminPlugin(registration);
+const readLocalSetup: typeof readSetup = config =>
+  readSetup(config, aapSetupProfile);
+const loadPortalBoot: typeof loadBoot = (source, logger) =>
+  loadBoot(source, logger, registration);
 
 const origin = 'http://127.0.0.1:7007';
 const headers = { Origin: origin, Accept: 'application/json' };
@@ -54,6 +71,60 @@ const candidate = {
   clientId: 'fixture-id',
   clientSecret: 'fixture-secret',
 };
+
+it('loads an original unversioned saved revision without rewriting its ciphertext', async () => {
+  const { config, directory } = await fixture(true);
+  const logger = mockServices.logger.mock();
+  const previousKey = process.env.BACKEND_SECRET;
+  const key = randomBytes(32);
+  process.env.BACKEND_SECRET = key.toString('base64');
+  const id = 'existing-unversioned-revision';
+  const ciphertext = encryptSettings(key, id, JSON.stringify(candidate));
+  const operator = new ConfigReader(config);
+  try {
+    await withSettingsDatabase(operator, logger, async db => {
+      await migrateSettings(db);
+      await db('portal_config_revisions').insert({
+        id,
+        environment: 'development',
+        created_at: Date.now(),
+        encrypted_config: ciphertext,
+      });
+      await db('portal_config_selection').where({ id: 1 }).update({
+        mode: 'revision',
+        selected_revision: id,
+        verified_revision: id,
+      });
+    });
+    const boot = await loadPortalBoot(
+      StaticConfigSource.create({ context: 'operator.yaml', data: config }),
+      logger,
+    );
+    expect(boot.revision).toBe(id);
+    expect(boot.config.getString('ansible.rhaap.baseUrl')).toBe(
+      candidate.baseUrl,
+    );
+    expect(
+      boot.config.getString('auth.providers.rhaap.development.clientId'),
+    ).toBe(candidate.clientId);
+    await withSettingsDatabase(operator, logger, async db => {
+      const stored = await db('portal_config_revisions').where({ id }).first();
+      expect(stored.encrypted_config).toBe(ciphertext);
+      const decoded = await readRevision(
+        db,
+        id,
+        key,
+        aapSetupProfile.decodeLegacy,
+      );
+      expect(decoded.document).toEqual({ version: 2, aap: candidate });
+      expect((await readSelection(db)).verified_revision).toBe(id);
+    });
+  } finally {
+    if (previousKey === undefined) delete process.env.BACKEND_SECRET;
+    else process.env.BACKEND_SECRET = previousKey;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 async function fixture(enableStorage = false) {
   const directory = await mkdtemp(join(tmpdir(), 'portal-setup-test-'));
@@ -331,6 +402,7 @@ async function verifyAapSetup(localDev: boolean) {
         catalog.body.sections.map((section: { id: string }) => section.id),
       ).toEqual([
         'ansible.aap-connection',
+        'ansible.aap-organization-scope',
         'ansible.aap-identity-sync',
         'ansible.aap-template-sync',
         'automation-content.pah-repository',
@@ -626,6 +698,7 @@ it('enforces operator locks on setup TLS and PAH values and ignores disabled own
     }),
     'development',
     true,
+    registration,
   );
   const aap = forms.sections.find(
     form => form.id === 'ansible.aap-connection',
@@ -639,12 +712,12 @@ it('enforces operator locks on setup TLS and PAH values and ignores disabled own
     checkSSL: expect.any(String),
     oauthCheckSSL: expect.any(String),
   });
-  expect(() => forms.resolveConnection(candidate, { checkSSL: false })).toThrow(
-    'controlled by deployment policy',
-  );
   expect(() =>
-    forms.resolveConnection(candidate, { oauthCheckSSL: true }),
-  ).toThrow('controlled by deployment policy');
+    forms.validateDraft({ [aap.id]: { ...candidate, checkSSL: false } }),
+  ).toThrow('Check the editable fields');
+  expect(() =>
+    forms.validateDraft({ [aap.id]: { ...candidate, oauthCheckSSL: true } }),
+  ).toThrow('Check the editable fields');
   expect(pah.locked).toEqual({
     enabled: expect.any(String),
     repositories: expect.any(String),
@@ -685,8 +758,14 @@ it('preserves file-owned schedules and source lists when applying a prior wizard
   const owners = settingsOwners(
     [{ context: 'operator.yaml', data }],
     'development',
+    registration,
   );
-  const forms = setupForms(new ConfigReader(data), 'development', true);
+  const forms = setupForms(
+    new ConfigReader(data),
+    'development',
+    true,
+    registration,
+  );
   const identity = forms.sections.find(
     form => form.id === 'ansible.aap-identity-sync',
   )!;
@@ -761,7 +840,7 @@ it('closes setup when existing AAP configuration is partial or intent is missing
         },
       }),
     ),
-  ).rejects.toThrow(/existing AAP configuration/);
+  ).rejects.toThrow(/existing sign-in configuration/);
   await expect(
     readLocalSetup(
       new ConfigReader({
@@ -1083,7 +1162,7 @@ it('applies one encrypted revision, reloads it with operator precedence, and rol
       recoverSettings(db, 'file', true),
     );
     await expect(loadPortalBoot(sources, logger)).rejects.toThrow(
-      /operator-file AAP baseline/,
+      /operator-file settings baseline/,
     );
     const restored = await loadPortalBoot(operatorSources, logger);
     expect(restored.revision).toBeUndefined();

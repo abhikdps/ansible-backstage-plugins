@@ -157,7 +157,7 @@ async function resumeProfile(location) {
   return { ...profile, directory };
 }
 
-function startPortal(profile) {
+function startPortal(profile, frontendConfig) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => !/^(APP_CONFIG_|AAP_|AUTH_GITHUB_|AUTH_GITLAB_)/.test(key),
@@ -173,6 +173,7 @@ function startPortal(profile) {
       path.join(repo, 'node_modules/.bin/backstage-cli'),
       'repo',
       'start',
+      ...(frontendConfig ? ['--config', frontendConfig] : []),
       ...profileConfigs(profile).flatMap(file => ['--config', file]),
     ],
     {
@@ -272,6 +273,7 @@ async function run(profile, supervisor, restoreSignIn) {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   let portal;
+  let frontendDirectory;
   const appUrl = `http://${host}:${profile.appPort}/`;
   const backendUrl = `http://${host}:${profile.backendPort}`;
   const wizardUrl = `${backendUrl}${setupPath}`;
@@ -285,10 +287,26 @@ async function run(profile, supervisor, restoreSignIn) {
   const waitForFrontend = () =>
     waitFor(portal, signal, frontend, 'the Portal frontend', startupTimeout);
 
+  async function launch() {
+    const frontend = await supervisor.frontendConfig();
+    let file;
+    if (frontend) {
+      frontendDirectory ??= await fs.mkdtemp(
+        path.join(profile.directory, '.frontend-'),
+      );
+      file = path.join(
+        frontendDirectory,
+        `${randomBytes(6).toString('hex')}.json`,
+      );
+      await writeJson(file, frontend);
+    }
+    return startPortal(profile, file);
+  }
+
   async function startRevision(revision) {
     signal.throwIfAborted();
     await checkPorts(profile.appPort, profile.backendPort);
-    portal = startPortal(profile);
+    portal = await launch();
     const current = await waitFor(
       portal,
       signal,
@@ -359,7 +377,7 @@ async function run(profile, supervisor, restoreSignIn) {
     }
     if (pending?.state === 'restoring') return restore(pending);
 
-    portal = startPortal(profile);
+    portal = await launch();
     const initial = await waitFor(
       portal,
       signal,
@@ -436,6 +454,8 @@ async function run(profile, supervisor, restoreSignIn) {
     if (!signal.aborted) throw error;
   } finally {
     await stopPortal(portal);
+    if (frontendDirectory)
+      await fs.rm(frontendDirectory, { recursive: true, force: true });
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
   }
@@ -482,13 +502,20 @@ async function main() {
     const backendRequire = createRequire(
       path.join(repo, 'workspaces/portal-core/packages/backend/package.json'),
     );
-    const { withLocalSupervisor } = backendRequire('jiti').createJiti(
-      __filename,
-    )(
+    const load = backendRequire('jiti').createJiti(__filename);
+    const { withLocalSupervisor } = load(
       '../workspaces/portal-core/plugins/portal-admin-backend/src/settings/localSupervisor.ts',
     );
-    await withLocalSupervisor(profileConfigs(profile), supervisor =>
-      run(profile, supervisor, values['restore-aap-sign-in']),
+    const { portalSettingsRegistration } = load(
+      '../workspaces/portal-core/packages/backend/src/settingsComposition.ts',
+    );
+    await withLocalSupervisor(
+      profileConfigs(profile),
+      {
+        key: Buffer.from(profile.backendSecret, 'base64'),
+        registration: portalSettingsRegistration,
+      },
+      supervisor => run(profile, supervisor, values['restore-aap-sign-in']),
     );
   } finally {
     console.log(

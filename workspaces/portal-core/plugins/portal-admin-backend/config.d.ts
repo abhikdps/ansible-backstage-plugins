@@ -10,12 +10,6 @@ export interface Config {
          * @visibility frontend
          */
         enabled?: boolean;
-        pah?: {
-          /** Enable the local PAH settings contributor and its saved values.
-           * @visibility frontend
-           */
-          enabled?: boolean;
-        };
       };
       onboarding?: {
         /** Enable the local portal setup flow.
@@ -26,12 +20,8 @@ export interface Config {
         freshInstall?: boolean;
         /** Absolute path to the private enrollment credential file. */
         credentialFile?: string;
-        /** Deployment-owned exact AAP base URLs allowed for live setup validation. */
-        allowedAapUrls?: string[];
-        /** Let a claimed session select the AAP gateway in supervised loopback development. */
+        /** Enable supervised onboarding in a loopback deployment. */
         localDev?: boolean;
-        /** Allow a local setup operator to select unverified AAP TLS if the connection settings are unlocked. */
-        allowUnverifiedAapTls?: boolean;
         /** Bootstrap-safe sections supplied by installed plugins through trusted deployment config. */
         contributions?: SetupSettingsManifest[];
       };

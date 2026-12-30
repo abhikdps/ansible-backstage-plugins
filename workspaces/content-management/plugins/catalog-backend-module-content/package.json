@@ -11,7 +11,8 @@
     "./contributor": "./src/contributor.ts",
     "./catalogHelpers": "./src/helpers.ts",
     "./catalogParsers": "./src/providers/ansible-collections/entityParser.ts",
-    "./catalogConfiguration": "./src/catalogProviderConfig.ts"
+    "./catalogConfiguration": "./src/catalogProviderConfig.ts",
+    "./setupSettings": "./src/setupSettings/index.ts"
   },
   "license": "Apache-2.0",
   "private": true,

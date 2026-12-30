@@ -4,11 +4,14 @@ import {
   createBackendPlugin,
   resolvePackagePath,
 } from '@backstage/backend-plugin-api';
-import type { AapSetupConnection } from '@ansible/aap-common';
+import {
+  InvalidSetupSettings,
+  type PortalSettingsRegistration,
+  type Values,
+} from '@ansible/portal-plugin-node';
 import express from 'express';
 import type { ErrorRequestHandler, Request, Response } from 'express';
 import {
-  isLoopback,
   requireSettingsDatabaseFile,
   SETUP_PATH,
   SETUP_PLUGIN_ID,
@@ -24,18 +27,7 @@ import {
 } from '../settings/store';
 import { setupPage, type SetupPageSettings } from './page';
 import { createSetupSessions } from './sessions';
-import {
-  canonicalBase,
-  discoverOrganizations,
-  organizationPolicy,
-  selectOrganizations,
-} from './discovery';
-import { wizardScript } from './wizardScript';
-import {
-  connectionFingerprint,
-  InvalidSetupSettings,
-  setupForms,
-} from './contributions';
+import { setupForms } from './contributions';
 
 const cookieName = 'portal-setup-session';
 
@@ -72,7 +64,7 @@ function reply(
   } else {
     // React Aria reads the document nonce for its interaction styles.
     const styleNonce =
-      settings?.enabled && settings.wizard?.localDev
+      settings?.enabled && settings.wizard
         ? randomBytes(16).toString('base64')
         : undefined;
     if (styleNonce)
@@ -83,37 +75,10 @@ function reply(
   }
 }
 
-function aapValidationError(body?: Record<string, unknown>, localDev = false) {
-  if (
-    typeof body?.baseUrl !== 'string' ||
-    ['token', 'clientId', 'clientSecret'].some(key => {
-      const value = body?.[key];
-      return typeof value !== 'string' || !value.trim() || value.length > 2048;
-    })
-  ) {
-    return 'Enter the AAP URL, service token, OAuth client ID and OAuth client secret.';
-  }
-  try {
-    const url = new URL(body.baseUrl);
-    const localHttp =
-      url.protocol === 'http:' &&
-      (isLoopback(url.hostname) || (!localDev && url.hostname === 'localhost'));
-    if (
-      (url.protocol === 'https:' || localHttp) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    ) {
-      return undefined;
-    }
-  } catch {
-    // The submitted connection details are deliberately excluded from errors.
-  }
-  return 'Enter a valid HTTPS AAP URL or an HTTP loopback URL, without credentials, a query or a fragment.';
-}
-
-export function createSetupPlugin(setup: LocalSetup) {
+export function createSetupPlugin(
+  setup: LocalSetup,
+  registration: PortalSettingsRegistration,
+) {
   return createBackendPlugin({
     pluginId: SETUP_PLUGIN_ID,
     register(env) {
@@ -136,26 +101,28 @@ export function createSetupPlugin(setup: LocalSetup) {
           const environment =
             config.getOptionalString('auth.environment') ?? 'development';
           const wizard = enabled ? setup.wizard : undefined;
-          const forms = wizard?.localDev
-            ? setupForms(config, environment, true)
-            : undefined;
-          const settings = { enabled, wizard };
-          const policy = organizationPolicy(config, environment);
+          const forms = setupForms(
+            config,
+            environment,
+            wizard?.localDev ?? false,
+            registration,
+          );
+          const profile = registration.profile;
+          const legacyForm = forms.sections.find(
+            form => form.id === profile?.legacyActionSection,
+          );
+          const settings = { enabled, wizard, legacyForm };
           const expectedHost = new URL(setup.origin).host;
-          let checkedConnection:
-            | { session: string; fingerprint: string }
-            | undefined;
-          function connectionFrom(
-            body: Record<string, unknown>,
-          ): AapSetupConnection {
-            const { baseUrl, token, clientId, clientSecret } = body;
-            const connection = {
-              baseUrl,
-              token,
-              clientId,
-              clientSecret,
-            } as AapSetupConnection;
-            return forms?.resolveConnection(connection, body) ?? connection;
+
+          function legacyDraft(
+            body: Values,
+            mode: 'validate' | 'discover' | 'apply',
+          ) {
+            if (!profile?.legacySetup)
+              throw new InvalidSetupSettings(
+                'This setup request is unavailable.',
+              );
+            return profile.legacySetup(body, mode);
           }
           const pendingMessage = wizard?.localDev
             ? 'Settings saved. Restarting the local Portal…'
@@ -211,7 +178,7 @@ export function createSetupPlugin(setup: LocalSetup) {
                 }),
             });
           });
-          if (forms) {
+          if (wizard) {
             for (const asset of ['wizard.js', 'wizard.css']) {
               router.get(`/setup/${asset}`, (_request, response) => {
                 response.sendFile(
@@ -223,17 +190,6 @@ export function createSetupPlugin(setup: LocalSetup) {
                 );
               });
             }
-          } else if (wizard) {
-            router.get('/setup/wizard.js', (_request, response) =>
-              response.type('js').send(wizardScript),
-            );
-            router.get('/setup/wizard.css', (_request, response) =>
-              response
-                .type('css')
-                .send(
-                  'body{margin:0;background:#f4f5f6;color:#151515;font:1rem/1.5 system-ui}main{max-width:44rem;margin:4vh auto;padding:clamp(1rem,5vw,3rem);background:#fff;border-radius:.5rem}label{display:block;margin:.65rem 0}input:not([type=checkbox],[type=radio]){display:block;width:100%;max-width:34rem;padding:.5rem;box-sizing:border-box}button{font:inherit;padding:.45rem .85rem;margin:.5rem .5rem .5rem 0}form+form{margin-top:1rem}code{overflow-wrap:anywhere}p:empty{display:none}',
-                ),
-            );
           }
 
           router.get('/setup', async (request, response) => {
@@ -318,7 +274,7 @@ export function createSetupPlugin(setup: LocalSetup) {
             }
             next();
           };
-          if (forms && wizard) {
+          if (wizard) {
             router.get(
               '/setup/contributions',
               requireSession,
@@ -326,7 +282,7 @@ export function createSetupPlugin(setup: LocalSetup) {
                 response.json({
                   sections: forms.sections,
                   appUrl: wizard.appUrl,
-                  callbackUrl: wizard.callbackUrl,
+                  localDev: wizard.localDev,
                 });
               },
             );
@@ -334,83 +290,74 @@ export function createSetupPlugin(setup: LocalSetup) {
               '/setup/review',
               requireSession,
               (request, response) => {
-                forms.validateDraft(request.body?.contributions);
+                const modern = Object.hasOwn(request.body ?? {}, 'draft');
+                forms.validateDraft(
+                  modern ? request.body.draft : request.body?.contributions,
+                  modern,
+                );
                 response.json({ valid: true });
               },
             );
+            router.post(
+              '/setup/actions/:section',
+              requireSession,
+              async (request, response) => {
+                response.json(
+                  await forms.action(
+                    request.params.section,
+                    request.body?.draft,
+                    getSession(request),
+                  ),
+                );
+              },
+            );
+            if (profile?.legacyActionSection) {
+              const section = profile.legacyActionSection;
+              router.post(
+                '/setup/discover',
+                requireSession,
+                async (request, response) => {
+                  response.json(
+                    await forms.action(
+                      section,
+                      legacyDraft(request.body ?? {}, 'discover'),
+                      getSession(request),
+                      true,
+                    ),
+                  );
+                },
+              );
+            }
           }
           router.post(
             '/setup/validate',
             requireSession,
             (request, response) => {
-              const error = aapValidationError(request.body);
+              forms.validateDraft(
+                legacyDraft(request.body ?? {}, 'validate'),
+                false,
+                true,
+              );
               reply(
                 request,
                 response,
-                error ? 400 : 200,
+                200,
                 true,
-                error ?? 'Settings format is valid. No changes were saved.',
+                'Settings format is valid. No changes were saved.',
                 settings,
               );
             },
           );
-          if (wizard) {
-            router.post(
-              '/setup/discover',
-              requireSession,
-              async (request, response) => {
-                const invalid = aapValidationError(
-                  request.body,
-                  wizard.localDev,
-                );
-                if (invalid) {
-                  reply(request, response, 400, true, invalid, settings);
-                  return;
-                }
-                const connection = connectionFrom(request.body);
-                try {
-                  const target = canonicalBase(connection.baseUrl);
-                  const organizations = await discoverOrganizations(
-                    connection,
-                    wizard.localDev ? [target] : wizard.allowedAapUrls,
-                  );
-                  if (wizard.localDev) {
-                    checkedConnection = {
-                      session: getSession(request),
-                      fingerprint: connectionFingerprint(connection),
-                    };
-                  }
-                  response.json({ organizations, policy });
-                } catch {
-                  reply(
-                    request,
-                    response,
-                    422,
-                    true,
-                    wizard.localDev
-                      ? 'Could not list AAP organizations. Check the AAP URL, TLS certificate, and service token.'
-                      : 'Could not list AAP organizations. Check the approved AAP URL and service token.',
-                    settings,
-                  );
-                }
-              },
-            );
-          }
           if (key) {
             router.post(
               '/setup/apply',
               requireSession,
               async (request, response) => {
-                const error = aapValidationError(
-                  request.body,
-                  wizard?.localDev,
-                );
-                if (error) {
-                  reply(request, response, 400, true, error, settings);
-                  return;
-                }
-                const { expectedRevision } = request.body;
-                if (expectedRevision !== null && expectedRevision !== '') {
+                const body = request.body ?? {};
+                if (
+                  body.expectedRevision !== null &&
+                  body.expectedRevision !== ''
+                ) {
                   reply(
                     request,
                     response,
@@ -421,73 +368,23 @@ export function createSetupPlugin(setup: LocalSetup) {
                   );
                   return;
                 }
-                const candidate = connectionFrom(request.body);
-                const contributions = forms?.validateDraft(
-                  request.body.contributions,
+                const modern = Object.hasOwn(body, 'draft');
+                const draft = forms.validateDraft(
+                  modern ? body.draft : legacyDraft(body, 'apply'),
+                  modern || Boolean(wizard),
+                  !modern,
                 );
-                let identity: ReturnType<typeof selectOrganizations>;
-                if (wizard) {
-                  const target = canonicalBase(candidate.baseUrl);
-                  if (
-                    wizard.localDev &&
-                    (checkedConnection?.session !== getSession(request) ||
-                      checkedConnection.fingerprint !==
-                        connectionFingerprint(candidate))
-                  ) {
-                    reply(
-                      request,
-                      response,
-                      422,
-                      true,
-                      'Check the connection to this AAP gateway before saving.',
-                      settings,
-                    );
-                    return;
-                  }
-                  try {
-                    const organizations = await discoverOrganizations(
-                      candidate,
-                      wizard.localDev ? [target] : wizard.allowedAapUrls,
-                    );
-                    identity = selectOrganizations(
-                      request.body.organizations,
-                      organizations,
-                      policy,
-                    );
-                  } catch {
-                    reply(
-                      request,
-                      response,
-                      422,
-                      true,
-                      'Could not verify the selected AAP organizations.',
-                      settings,
-                    );
-                    return;
-                  }
-                  if (!identity) {
-                    reply(
-                      request,
-                      response,
-                      400,
-                      true,
-                      'Select organizations allowed by the service token and deployment policy.',
-                      settings,
-                    );
-                    return;
-                  }
-                }
+                const session = getSession(request);
+                const document = await forms.prepare(draft, session);
                 try {
                   const revision = await sessions.consume(
-                    getSession(request),
+                    session,
                     transaction =>
                       saveSetupRevision(
                         transaction,
                         environment,
-                        candidate,
+                        document,
                         key,
-                        identity,
-                        contributions,
                       ),
                   );
                   if (!revision) {
@@ -508,9 +405,7 @@ export function createSetupPlugin(setup: LocalSetup) {
                     revision,
                   });
                 } catch (failure) {
-                  if (!(failure instanceof SettingsConflict)) {
-                    throw failure;
-                  }
+                  if (!(failure instanceof SettingsConflict)) throw failure;
                   reply(
                     request,
                     response,
@@ -544,7 +439,14 @@ export function createSetupPlugin(setup: LocalSetup) {
             _next,
           ) => {
             if (error instanceof InvalidSetupSettings) {
-              reply(request, response, 400, true, error.message, settings);
+              reply(
+                request,
+                response,
+                error.status,
+                true,
+                error.message,
+                settings,
+              );
               return;
             }
             const status = [400, 413].includes(error.status)

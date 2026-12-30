@@ -48,6 +48,29 @@ export interface SetupSettingsForm extends SetupSettingsSection {
   values: Record<string, unknown>;
   locked: Record<string, string>;
   description?: string;
+  step?: { navigationLabel: string };
+  details?: {
+    title: string;
+    fields: readonly string[];
+    note?: string;
+    value?: string;
+  };
+  action?: { label: string; provides: string };
+  selection?: {
+    label: string;
+    emptyMessage: string;
+    unavailableMessage: string;
+  };
+  defaultExpanded?: boolean;
+}
+
+export interface SetupActionResult {
+  options: { value: string; label: string }[];
+  selected: string[];
+  single: boolean;
+  locked: boolean;
+  requiredCount?: number;
+  maxItems?: number;
 }
 
 export function setupScheduleFields(label: string) {

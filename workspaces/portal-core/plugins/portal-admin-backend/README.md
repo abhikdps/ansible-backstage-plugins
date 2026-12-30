@@ -27,15 +27,20 @@ Enable `ansible.portal.settings.enabled`, provision the
 from deployment secret storage. The local qualification uses SQLite, an
 explicit operator restart, and AAP fixture credentials.
 
-## Activate on stock RHDH
+## Project a saved revision locally
 
-After Apply, use the bundled `portal-settings-project` executable from the
-backend artifact, or run
-`yarn workspace @ansible/portal-admin-backend settings:project` in the
-source workspace. Set `PORTAL_SETTINGS_OUTPUT` to a new absolute path and
-pass the same operator config inputs with `--config`. The command writes
-the selected application settings and revision identity to a new file
-with owner-only permissions. Treat that file as a deployment secret.
+From the bundled source workspace, run `yarn workspace backend settings:project`.
+This composition command loads the same owner catalog as the wizard and backend.
+Set `PORTAL_SETTINGS_OUTPUT` to a new absolute path and pass the same operator
+config inputs with `--config`. The command writes the selected application
+settings and revision identity to an owner-only file. Treat it as a
+deployment secret.
+
+## Activate on stock RHDH in Phase 9
+
+The deployment projection entry point needs the same trusted contributor catalog
+as the installed setup plugin. Phase 9 qualifies how to package and supply that
+catalog to the unmodified host.
 
 Mount the generated config as an app config input before explicit operator
 overrides. Enable the configured AAP backend and OAuth plugins and restart

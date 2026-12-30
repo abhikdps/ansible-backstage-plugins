@@ -71,7 +71,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./ee-build": "./src/ee-build.ts",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./setupSettings": "./src/setupSettings.ts"
   },
   "typesVersions": {
     "*": {

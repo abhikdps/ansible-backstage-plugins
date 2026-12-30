@@ -227,6 +227,21 @@ The local wizard edits interval and timeout in minutes. Cron, initial delays, an
 
 Local Chrome verification covered direct checkbox clicks, row clicks, keyboard selection, radio choices, and an incomplete deployment-managed scope. The fresh profile restarted once and completed AAP administrator handoff. The backend registered the separate AAP identity and template schedules, both inherited and overridden PAH schedules, the Git source schedule, and the selected OCI registry schedule. Git and OCI issued requests to loopback fixtures. Regression tests verified split roots, file-owned schedules and empty lists, and rejection of unapproved destinations.
 
+### SDK ownership refactor
+
+Portal Admin owns enrollment, the generic BUI wizard and admin shell, authorization, deployment config precedence, encrypted revisions, and activation. AAP owns the connection fields, both TLS controls, callback guidance, connection testing, organization scope, sync settings, and its Day 2 connection behavior. Content Management owns PAH, Git, and OCI forms, validation, approved choices, and config projection. Content Development contributes through the same SDK.
+
+1. Capture the saved revision formats and effective config, including legacy and split catalog roots, explicit deployment overrides, and the existing first-sign-in and rollback paths.
+2. Add a bootstrap-safe SDK registration with stable section IDs, a wire version, form and step metadata, scoped draft actions, validators, and declared config outputs. The local app supplies trusted owner registrations before root config is resolved. The standalone wizard and offline projection use the same registration. Owner adapters stay independent of the running catalog, auth, and scheduler services. The browser can submit declared values and request registered setup actions through its scoped session.
+3. Move plugin-specific validation and projection into the owner workspaces, including the existing AAP and PAH Day 2 handlers. Render the existing single-column wizard from metadata and reusable controls. The deployment profile selects required first-sign-in steps. The AAP contributor provides the connection check and organization choices and verifies the selection again on Apply. Keep the existing auth handoff, restart, file precedence, and admin operation contracts.
+4. Add `ansible.ee.usePopupOAuth` as a Content Development contribution. Verify that the wizard and its existing publishing consumer use the setting, and that disabling the registration hides it and stops projecting its saved value. A contributor can add a section without editing Portal Core.
+
+Keep the encrypted v2 wire format. Owner adapters read the original unversioned AAP payloads, the legacy v2 AAP, identity, and PAH properties, and the existing versioned section records. Existing sections write their current shapes. New sections use the versioned section map. Preserve original ciphertext and revision IDs during upgrade, carry inactive and unsupported optional records through saves, and keep prior revisions available for rollback. A required contribution that cannot be resolved blocks activation with a recovery error. Verify one automatic restart and handoff, a resumed older profile, deployment precedence, and rollback after a failed startup.
+
+The bundled runtime and its offline commands share the product's owner registry. The local launcher stages the declared public frontend settings before rebuilding the app, with operator config taking precedence. Browser verification confirmed that the saved publishing preference arrived in the running frontend, and resuming with its contribution disabled removed the projected setting without changing the selected revision. The saved-revision suite loads an original unversioned encrypted payload without rewriting it and covers the existing v2 restart and recovery paths.
+
+The local refactor leaves live PAH reconciliation on hold. Phase 9 still owns plugin-only installation, contributor catalog packaging, and rollout on stock RHDH.
+
 ### Existing Phase 5 verification
 
 These results cover the original AAP-first wizard and the stock startup investigation. The table above defines the checks required for the expanded contributor flow. Downstream rollout remains in Phase 9.
