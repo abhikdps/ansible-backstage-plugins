@@ -1,112 +1,49 @@
-import { useState } from 'react';
-import type { FormEvent } from 'react';
-import {
-  Alert,
-  Button,
-  Flex,
-  NumberField,
-  Text,
-  TextField,
-} from '@backstage/ui';
-import { validPahSchedule } from '@ansible/automation-content-common/adminSettings';
+import { Button, Text } from '@backstage/ui';
+import { pahSetupSettings } from '@ansible/automation-content-common/adminSettings';
 import type { AdminSettingsEditorProps } from '@ansible/portal-extension-api/alpha';
+import type { RowDetails } from './DiscoverySettings/DiscoveryFields';
+import { DiscoverySettingsEditor } from './DiscoverySettings/DiscoverySettingsEditor';
 
-type Repository = { name: string; frequency?: number; timeout?: number };
+const repositorySchedule: RowDetails = (row, replace, disabled) => {
+  if (row.deploymentSchedule)
+    return <Text>Uses a deployment-managed repository schedule.</Text>;
+  if (row.frequency === undefined && row.timeout === undefined)
+    return <Text>Inherits the default repository schedule.</Text>;
+  if (disabled) return <Text>Uses a repository-specific schedule.</Text>;
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      onPress={() => replace({ name: row.name })}
+    >
+      Use default schedule
+    </Button>
+  );
+};
 
 export function PahSettingsEditor({ state, save }: AdminSettingsEditorProps) {
-  const repositories = (state.values.repositories ?? []) as Repository[];
-  const [name, setName] = useState('');
-  const [frequency, setFrequency] = useState<number>(NaN);
-  const [timeout, setTimeout] = useState<number>(NaN);
-  const [message, setMessage] = useState('');
-  const [saving, setSaving] = useState(false);
-  const editable = state.canEdit && !state.fields.repositories.locked;
-  const select = (repository: Repository) => {
-    setName(repository.name);
-    setFrequency(repository.frequency ?? NaN);
-    setTimeout(repository.timeout ?? NaN);
-  };
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const patch = { name, frequency, timeout };
-    if (!validPahSchedule(patch)) {
-      setMessage(
-        'Enter a repository name and a timeout no greater than the sync interval.',
-      );
-      return;
-    }
-    setSaving(true);
-    try {
-      await save(patch);
-      setMessage('');
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : 'Unable to save settings.',
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-
+  const repositories = (state.values.repositorySettings ?? []) as {
+    name: string;
+  }[];
   return (
-    <Flex direction="column" gap="4">
-      {repositories.length > 0 && (
-        <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-          {repositories.map(repository => (
-            <li key={repository.name}>
-              <Flex gap="2" align="center">
-                <Button
-                  type="button"
-                  variant="tertiary"
-                  onPress={() => select(repository)}
-                >
-                  {repository.name}
-                </Button>
-                {repository.frequency && (
-                  <Text>{repository.frequency} min interval</Text>
-                )}
-              </Flex>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form onSubmit={submit}>
-        <fieldset
-          disabled={!editable || saving}
-          style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-        >
-          <Flex direction="column" gap="3" align="start">
-            <TextField
-              label="Repository name"
-              value={name}
-              onChange={setName}
-              isRequired
-            />
-            <NumberField
-              label="Sync interval (minutes)"
-              minValue={1}
-              value={frequency}
-              onChange={setFrequency}
-              isRequired
-            />
-            <NumberField
-              label="Timeout (minutes)"
-              minValue={1}
-              value={timeout}
-              onChange={setTimeout}
-              isRequired
-            />
-            <Button
-              variant="primary"
-              type="submit"
-              isDisabled={!editable || saving}
-            >
-              Save repository schedule
-            </Button>
-          </Flex>
-        </fieldset>
-      </form>
-      {message && <Alert status="danger" title={message} />}
-    </Flex>
+    <DiscoverySettingsEditor
+      key={state.revision}
+      state={{ ...state, values: { ...state.values, repositories } }}
+      save={save}
+      schema={pahSetupSettings.schema}
+      rowDetails={repositorySchedule}
+      warning={patch => {
+        const edited = patch.repositories as typeof repositories | undefined;
+        const removed =
+          edited &&
+          repositories.some(
+            previous =>
+              !edited.some(repository => repository.name === previous.name),
+          );
+        if (patch.enabled === false || removed)
+          return 'After restart, retired sources stop syncing and their catalog entries follow the deployment’s orphan policy.';
+        return undefined;
+      }}
+    />
   );
 }

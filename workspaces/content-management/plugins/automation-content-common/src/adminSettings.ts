@@ -27,13 +27,6 @@ const repositorySchema: SetupSettingsSchema = {
   },
 };
 
-export const pahRepositorySettings: SettingsContribution = {
-  ...pahSection,
-  getOperationId: 'automation-content.pah-repository.read',
-  saveOperationId: 'automation-content.pah-repository.save',
-  schema: { ...repositorySchema },
-};
-
 export const pahSetupSettings: SetupSettingsSection = {
   ...pahSection,
   schema: {
@@ -60,6 +53,13 @@ export const pahSetupSettings: SetupSettingsSection = {
       },
     },
   },
+};
+
+export const pahRepositorySettings: SettingsContribution = {
+  ...pahSection,
+  getOperationId: 'automation-content.pah-repository.read',
+  saveOperationId: 'automation-content.pah-repository.save',
+  schema: { ...pahSetupSettings.schema },
 };
 
 export interface PahScheduleEdit {

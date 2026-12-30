@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import {
   Button,
   Flex,
@@ -13,14 +13,20 @@ import styles from './discoverySettings.module.css';
 
 type Values = Record<string, unknown>;
 type Choices = readonly { value: string; label: string }[];
+export type RowDetails = (
+  row: Values,
+  replace: (row: Values) => void,
+  disabled: boolean,
+) => ReactNode;
 
 interface FieldProps {
   field: SetupSettingsSchema['properties'][string];
   value: unknown;
   disabled: boolean;
   required?: boolean;
-  choiceField: string;
+  choiceField?: string;
   options?: Choices;
+  rowDetails?: RowDetails;
   onChange(value: unknown): void;
 }
 
@@ -30,6 +36,7 @@ function Rows({
   disabled,
   choiceField,
   options,
+  rowDetails,
   onChange,
 }: FieldProps & { field: Extract<FieldProps['field'], { type: 'array' }> }) {
   const rows = (value ?? []) as Values[];
@@ -42,50 +49,55 @@ function Rows({
       <Flex direction="column" gap="3">
         {field.description && <Text>{field.description}</Text>}
         {rows.length === 0 && <Text>No entries configured.</Text>}
-        {rows.map((row, index) => (
-          <fieldset key={keys.current[index] ?? index} className={styles.row}>
-            <legend>
-              {rowLabel} {index + 1}
-            </legend>
-            <Flex direction="column" gap="3">
-              {Object.entries(field.items.properties).map(
-                ([name, property]) => (
-                  <DiscoveryField
-                    key={name}
-                    field={property}
-                    value={row[name]}
-                    disabled={disabled}
-                    required={field.items.required?.includes(name)}
-                    choiceField={choiceField}
-                    options={name === choiceField ? options : undefined}
-                    onChange={updated => {
-                      const entry = { ...row };
-                      if (updated === undefined) delete entry[name];
-                      else entry[name] = updated;
+        {rows.map((row, index) => {
+          const replace = (entry: Values) =>
+            onChange(
+              rows.map((item, position) => (position === index ? entry : item)),
+            );
+          return (
+            <fieldset key={keys.current[index] ?? index} className={styles.row}>
+              <legend>
+                {rowLabel} {index + 1}
+              </legend>
+              <Flex direction="column" gap="3">
+                {Object.entries(field.items.properties).map(
+                  ([name, property]) => (
+                    <DiscoveryField
+                      key={name}
+                      field={property}
+                      value={row[name]}
+                      disabled={disabled}
+                      required={field.items.required?.includes(name)}
+                      choiceField={choiceField}
+                      options={name === choiceField ? options : undefined}
+                      onChange={updated => {
+                        const entry = { ...row };
+                        if (updated === undefined) delete entry[name];
+                        else entry[name] = updated;
+                        replace(entry);
+                      }}
+                    />
+                  ),
+                )}
+                {rowDetails?.(row, replace, disabled)}
+                {!disabled && (
+                  <Button
+                    type="button"
+                    variant="tertiary"
+                    onPress={() => {
+                      keys.current.splice(index, 1);
                       onChange(
-                        rows.map((item, position) =>
-                          position === index ? entry : item,
-                        ),
+                        rows.filter((_, position) => position !== index),
                       );
                     }}
-                  />
-                ),
-              )}
-              {!disabled && (
-                <Button
-                  type="button"
-                  variant="tertiary"
-                  onPress={() => {
-                    keys.current.splice(index, 1);
-                    onChange(rows.filter((_, position) => position !== index));
-                  }}
-                >
-                  Remove {rowLabel.toLowerCase()} {index + 1}
-                </Button>
-              )}
-            </Flex>
-          </fieldset>
-        ))}
+                  >
+                    Remove {rowLabel.toLowerCase()} {index + 1}
+                  </Button>
+                )}
+              </Flex>
+            </fieldset>
+          );
+        })}
         {!disabled && rows.length < (field.maxItems ?? 30) && (
           <Button
             type="button"
@@ -110,11 +122,22 @@ export function DiscoveryField({
   required,
   options,
   choiceField,
+  rowDetails,
   onChange,
 }: FieldProps) {
   if (field.type === 'array') {
     return (
-      <Rows {...{ field, value, disabled, choiceField, options, onChange }} />
+      <Rows
+        {...{
+          field,
+          value,
+          disabled,
+          choiceField,
+          options,
+          rowDetails,
+          onChange,
+        }}
+      />
     );
   }
 

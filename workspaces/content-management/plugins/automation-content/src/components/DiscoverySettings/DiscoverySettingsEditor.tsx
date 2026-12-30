@@ -5,19 +5,23 @@ import {
   gitDiscoverySetupSettings,
   ociDiscoverySetupSettings,
 } from '@ansible/automation-content-common/setupSettings';
-import { DiscoveryField } from './DiscoveryFields';
+import { DiscoveryField, type RowDetails } from './DiscoveryFields';
 import styles from './discoverySettings.module.css';
 
 interface DiscoveryEditorProps extends AdminSettingsEditorProps {
   schema: typeof gitDiscoverySetupSettings.schema;
-  choiceField: string;
+  choiceField?: string;
+  rowDetails?: RowDetails;
+  warning?(patch: Record<string, unknown>): string | undefined;
 }
 
-function DiscoverySettingsEditor({
+export function DiscoverySettingsEditor({
   state,
   save,
   schema,
   choiceField,
+  rowDetails,
+  warning,
 }: DiscoveryEditorProps) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [reset, setReset] = useState(0);
@@ -31,6 +35,7 @@ function DiscoverySettingsEditor({
     ),
   );
   const hasChanges = Object.keys(patch).length > 0;
+  const caution = warning?.(patch);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -64,6 +69,7 @@ function DiscoverySettingsEditor({
                 }
                 disabled={saving || !state.canEdit || Boolean(metadata?.locked)}
                 choiceField={choiceField}
+                rowDetails={rowDetails}
                 options={metadata?.options}
                 onChange={value =>
                   setDraft(previous => ({ ...previous, [name]: value ?? null }))
@@ -73,6 +79,7 @@ function DiscoverySettingsEditor({
             </div>
           );
         })}
+        {caution && <Alert status="warning" title={caution} />}
         {failure && <Alert status="danger" title={failure} />}
         <Flex gap="2">
           <Button

@@ -18,43 +18,47 @@ export type PAHProviderConfig = {
   pahRepositories: PAHRepositoryConfig[];
 };
 
-/** Retain the legacy endpoint, first-provider selection, schedules and enable flag. */
-export function readPahProviderConfigs(config: Config): PAHProviderConfig[] {
+function eligiblePahProviders(config: Config) {
   const providers = getResolvedCatalogProvidersConfig(config, {
     validateIdentity: false,
   });
   if (!providers) return [];
   return providers.keys().flatMap(id => {
     const provider = providers.getConfig(id);
-    if (
-      provider.has('sync.pahCollections.enabled') &&
-      !provider.getBoolean('sync.pahCollections.enabled')
-    )
+    if (provider.getOptionalBoolean('sync.pahCollections.enabled') === false)
       return [];
     const repositories = provider.getOptionalConfigArray(
       'sync.pahCollections.repositories',
     );
-    if (!repositories?.length) return [];
+    return repositories?.length ? [{ id, provider, repositories }] : [];
+  });
+}
+
+export function activePahProviderId(config: Config) {
+  return eligiblePahProviders(config)[0]?.id;
+}
+
+/** Retain the legacy endpoint, first-provider selection, schedules and enable flag. */
+export function readPahProviderConfigs(config: Config): PAHProviderConfig[] {
+  return eligiblePahProviders(config).map(({ id, provider, repositories }) => {
     const schedule = provider.has('sync.pahCollections.schedule')
       ? readSchedulerServiceTaskScheduleDefinitionFromConfig(
           provider.getConfig('sync.pahCollections.schedule'),
         )
       : undefined;
-    return [
-      {
-        id,
-        baseUrl: config.getString('ansible.rhaap.baseUrl'),
-        token: config.getString('ansible.rhaap.token'),
-        checkSSL: config.getOptionalBoolean('ansible.rhaap.checkSSL') ?? true,
-        pahRepositories: repositories.map(repository => ({
-          name: repository.getString('name'),
-          schedule: repository.has('schedule')
-            ? readSchedulerServiceTaskScheduleDefinitionFromConfig(
-                repository.getConfig('schedule'),
-              )
-            : schedule,
-        })),
-      },
-    ];
+    return {
+      id,
+      baseUrl: config.getString('ansible.rhaap.baseUrl'),
+      token: config.getString('ansible.rhaap.token'),
+      checkSSL: config.getOptionalBoolean('ansible.rhaap.checkSSL') ?? true,
+      pahRepositories: repositories.map(repository => ({
+        name: repository.getString('name'),
+        schedule: repository.has('schedule')
+          ? readSchedulerServiceTaskScheduleDefinitionFromConfig(
+              repository.getConfig('schedule'),
+            )
+          : schedule,
+      })),
+    };
   });
 }
