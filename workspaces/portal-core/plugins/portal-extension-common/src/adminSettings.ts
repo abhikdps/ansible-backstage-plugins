@@ -23,6 +23,9 @@ export interface AdminSettingsState {
       source: 'file' | 'environment' | 'database' | 'default';
       locked: boolean;
       secretPresent?: boolean;
+      reason?: string;
+      /** Choices computed by the contributor for the current deployment. */
+      options?: readonly { value: string; label: string }[];
     }
   >;
 }

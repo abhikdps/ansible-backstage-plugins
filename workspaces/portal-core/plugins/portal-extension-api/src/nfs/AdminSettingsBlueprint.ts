@@ -18,6 +18,8 @@ export interface AdminSettingsEditorProps {
 export interface AdminSettingsParams {
   settings: SettingsContribution;
   enabledByConfig?: string;
+  /** Fallback when the optional configuration flag is absent. */
+  enabledByDefault?: boolean;
   loadEditor?: () => Promise<ComponentType<AdminSettingsEditorProps>>;
 }
 

@@ -710,6 +710,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ansible/plugin-content-development@workspace:workspaces/content-development/plugins/content-development"
   dependencies:
+    "@ansible/content-development-common": "workspace:^"
     "@ansible/portal-plugin-sdk": "workspace:^"
     "@ansible/portal-scaffolder-common": "workspace:^"
     "@ansible/portal-scaffolder-react": "workspace:^"

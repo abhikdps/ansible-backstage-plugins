@@ -16,8 +16,8 @@ export type SetupProviderBinding = {
   form: SetupSettingsForm;
   version?: number;
   paths: readonly string[];
-  /** Public boolean or numeric config consumed during the frontend build. */
-  frontendPaths?: readonly string[];
+  /** Public config consumed during the frontend build. Bare paths allow booleans and numbers. */
+  frontendPaths?: readonly (string | { path: string; type: 'https-url' })[];
   /** Other draft sections owned by this contributor that this section may read. */
   dependencies?: readonly string[];
   storage?: {
@@ -46,6 +46,17 @@ export class InvalidSetupSettings extends Error {
 }
 
 export const operatorLock = 'Set by deployment configuration';
+
+/** Parse a public HTTPS link without credentials, a query, or a fragment. */
+export function parsePublicHttpsUrl(value: unknown): URL | undefined {
+  if (
+    typeof value !== 'string' ||
+    !/^https:\/\/[^/\s\\?#@]+(?:\/[^\s\\?#]*)?$/i.test(value) ||
+    !URL.canParse(value)
+  )
+    return undefined;
+  return new URL(value);
+}
 
 export function formFor(
   section: SetupSettingsSection,

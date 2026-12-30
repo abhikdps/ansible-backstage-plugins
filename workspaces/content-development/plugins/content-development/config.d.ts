@@ -1,7 +1,7 @@
 export interface Config {
   ansible?: {
     'content-development'?: {
-      /** Enable the Content Development setup contribution when installed. */
+      /** Enable Content Development settings when installed. @visibility frontend */
       enabled?: boolean;
     };
     ee?: {

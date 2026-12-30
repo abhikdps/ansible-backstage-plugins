@@ -82,23 +82,41 @@ function SchemaEditor({
     [save, state],
   );
   const uiSchema = { ...descriptor.settings.uiSchema };
+  const schema = descriptor.settings.schema as SettingsShellProps<
+    Record<string, unknown>
+  >['schema'];
+  const properties = { ...schema.properties };
   for (const [name, field] of Object.entries(state.fields)) {
+    const property = properties[name];
+    const hasChoices =
+      property &&
+      typeof property === 'object' &&
+      property.type === 'string' &&
+      field.options?.length &&
+      !field.locked;
+    if (hasChoices) {
+      properties[name] = {
+        ...property,
+        oneOf: field.options?.map(option => ({
+          const: option.value,
+          title: option.label,
+        })),
+      };
+    }
     uiSchema[name] = {
       ...(uiSchema[name] as object | undefined),
+      ...(hasChoices && { 'ui:widget': 'StringChoice' }),
       'ui:disabled': field.locked,
-      'ui:help': field.secretPresent
-        ? 'Credential configured. Leave blank to keep it.'
-        : undefined,
+      ...(field.reason && { 'ui:help': field.reason }),
+      ...(field.secretPresent && {
+        'ui:help': 'Credential configured. Leave blank to keep it.',
+      }),
     };
   }
   return (
     <SettingsShell
       idPrefix={descriptor.settings.id}
-      schema={
-        descriptor.settings.schema as SettingsShellProps<
-          Record<string, unknown>
-        >['schema']
-      }
+      schema={{ ...schema, properties }}
       uiSchema={uiSchema}
       onLoad={load}
       onSave={savePatch}
@@ -523,7 +541,9 @@ export function AdminSettingsPage() {
   const sections = adminSettings.filter(
     section =>
       !section.enabledByConfig ||
-      config.getOptionalBoolean(section.enabledByConfig),
+      (config.getOptionalBoolean(section.enabledByConfig) ??
+        section.enabledByDefault ??
+        false),
   );
   const enabled = config.getOptionalBoolean('ansible.portal.settings.enabled');
   return (

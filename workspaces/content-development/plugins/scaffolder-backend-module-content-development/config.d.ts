@@ -2,6 +2,17 @@ import { SchedulerServiceTaskScheduleDefinitionConfig } from '@backstage/backend
 
 export interface Config {
   ansible?: {
+    'content-development'?: {
+      /** Operator-approved choices for the public Dev Spaces shortcut. @visibility backend */
+      approvedDevSpacesEndpoints?: Array<{
+        /** Stable choice ID persisted in Portal settings. */
+        id: string;
+        /** Display label in the wizard and admin settings. */
+        label: string;
+        /** HTTPS base URL without credentials, a query, or a fragment. */
+        url: string;
+      }>;
+    };
     /** @visibility backend */
     devSpaces?: {
       /** @visibility backend */

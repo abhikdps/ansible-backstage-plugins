@@ -5,6 +5,7 @@ import type { AdminSettingsState } from '@ansible/portal-extension-common';
 import {
   InvalidSetupSettings,
   operatorLock,
+  parsePublicHttpsUrl,
   type PortalSettingsRegistration,
   type SettingsAdminBinding,
   type SettingsOwner,
@@ -17,6 +18,21 @@ import { readSetupManifests } from './setupManifests';
 export const emptySettingsRegistration: PortalSettingsRegistration = {
   owners: [],
 };
+
+function isPublicSetting(
+  binding: SetupProviderBinding,
+  path: string,
+  value: unknown,
+) {
+  return binding.frontendPaths?.some(declaration =>
+    typeof declaration === 'string'
+      ? declaration === path &&
+        (typeof value === 'boolean' || typeof value === 'number')
+      : declaration.path === path &&
+        declaration.type === 'https-url' &&
+        Boolean(parsePublicHttpsUrl(value)),
+  );
+}
 
 function hasDeclaration(data: unknown, path: string) {
   let value = data;
@@ -238,12 +254,7 @@ export function settingsOwners(
       try {
         for (const [path, value] of patches(binding, editable)) {
           // Lower-priority projection preserves existing file and environment values.
-          if (
-            frontend &&
-            (!binding.frontendPaths?.includes(path) ||
-              !['boolean', 'number'].includes(typeof value))
-          )
-            continue;
+          if (frontend && !isPublicSetting(binding, path, value)) continue;
           if (!field([path]).locked) writeConfigValue(data, path, value);
         }
       } catch (error) {

@@ -6,11 +6,17 @@ import {
   createFrontendPlugin,
 } from '@backstage/frontend-plugin-api';
 import {
+  AdminSettingsBlueprint,
   EntityActionBlueprint,
   CatalogItemActionBlueprint,
   EntityWorkflowBlueprint,
   createPortalScaffolderFieldBlueprints,
 } from '@ansible/portal-extension-api/alpha';
+import {
+  contentAuthoringSettings,
+  contentDevelopmentSettingsEnabled,
+  eePublishingSettings,
+} from '@ansible/content-development-common/adminSettings';
 import {
   contentDevelopmentManifest as manifest,
   eeAuthoringCapabilityId,
@@ -34,6 +40,16 @@ export default createFrontendPlugin({
   pluginId: 'content-development',
   routes: { eeBuild: eeBuildRouteRef },
   extensions: [
+    ...[contentAuthoringSettings, eePublishingSettings].map(settings =>
+      AdminSettingsBlueprint.make({
+        name: settings.id,
+        params: {
+          settings,
+          enabledByConfig: contentDevelopmentSettingsEnabled,
+          enabledByDefault: true,
+        },
+      }),
+    ),
     ...eeAuthoringFieldEntries.flatMap(({ fieldName, id }) =>
       createPortalScaffolderFieldBlueprints(fieldName, {
         manifest,

@@ -1,4 +1,4 @@
-import { Box, PasswordField, TextField } from '@backstage/ui';
+import { Box, PasswordField, Select, Switch, TextField } from '@backstage/ui';
 import { getDefaultRegistry } from '@rjsf/core';
 import { ariaDescribedByIds, getUiOptions, hasWidget } from '@rjsf/utils';
 import type { FieldTemplateProps, WidgetProps } from '@rjsf/utils';
@@ -63,6 +63,32 @@ export const settingsWidgets = {
     ) : (
       <widgets.URLWidget {...props} />
     ),
+  StringChoice: (props: WidgetProps) => (
+    <Select
+      label={props.label}
+      description={props.schema.description}
+      aria-describedby={ariaDescribedByIds(props.id)}
+      isDisabled={props.disabled || props.readonly}
+      isRequired={props.required}
+      options={
+        props.options.enumOptions?.map(({ value: id, label }) => ({
+          id: String(id),
+          label,
+        })) ?? []
+      }
+      selectedKey={typeof props.value === 'string' ? props.value : null}
+      onSelectionChange={value => props.onChange(value ?? undefined)}
+    />
+  ),
+  BooleanSwitch: (props: WidgetProps) => (
+    <Switch
+      label={props.label}
+      aria-describedby={ariaDescribedByIds(props.id)}
+      isDisabled={props.disabled || props.readonly}
+      isSelected={props.value === true}
+      onChange={props.onChange}
+    />
+  ),
 };
 
 const buiTextWidgets = new Set([
@@ -73,7 +99,10 @@ const buiTextWidgets = new Set([
   'hostname',
   'ipv4',
   'ipv6',
-  ...Object.keys(settingsWidgets),
+  'TextWidget',
+  'PasswordWidget',
+  'EmailWidget',
+  'URLWidget',
 ]);
 
 export function SettingsFieldTemplate(props: FieldTemplateProps) {
@@ -85,10 +114,12 @@ export function SettingsFieldTemplate(props: FieldTemplateProps) {
   }
   const widget = options.widget ?? defaultWidget;
   const usesBuiLabel =
-    canUseBuiText(schema, options) &&
     !options.field &&
-    typeof widget === 'string' &&
-    buiTextWidgets.has(widget);
+    (widget === 'StringChoice' ||
+      widget === 'BooleanSwitch' ||
+      (canUseBuiText(schema, options) &&
+        typeof widget === 'string' &&
+        buiTextWidgets.has(widget)));
   if (hidden) return <DefaultFieldTemplate {...props} />;
   return (
     <Box mb="3">
