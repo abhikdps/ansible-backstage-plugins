@@ -9,6 +9,10 @@ import {
   readRegistryConfigs,
 } from '@ansible/plugin-catalog-backend-module-automation-content';
 import { automationContentPermissions } from '@ansible/automation-content-common/permissions';
+import {
+  ociManualRefreshDefault,
+  ociManualRefreshPath,
+} from '@ansible/automation-content-common/adminSettings';
 import { ContentStore, type TagChange } from './ContentStore';
 import { auditResource, auditTagChanges, startRefreshAudit } from './audit';
 import { createRouter, registryRefreshTaskId } from './router';
@@ -100,8 +104,8 @@ export const automationContentPlugin = createBackendPlugin({
           metrics,
         });
         const manualSyncEnabled =
-          config.getOptionalBoolean('automationContent.manualSync.enabled') ??
-          true;
+          config.getOptionalBoolean(ociManualRefreshPath) ??
+          ociManualRefreshDefault;
 
         permissionsRegistry.addPermissions(automationContentPermissions);
         httpRouter.use(

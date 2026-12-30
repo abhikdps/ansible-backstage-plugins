@@ -16,6 +16,17 @@
 
 export interface Config {
   ansible?: {
+    automationHubSettings?: {
+      /** Operator-approved destinations for the Automation Hub shortcut. @visibility backend */
+      approvedEndpoints?: Array<{
+        /** Stable choice ID persisted in Portal settings. */
+        id: string;
+        /** Label displayed in the settings editor. */
+        label: string;
+        /** HTTPS URL without credentials, a query, or a fragment. */
+        url: string;
+      }>;
+    };
     portal?: {
       onboarding?: {
         /** Deployment-owned exact AAP base URLs allowed for live setup validation. */

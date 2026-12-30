@@ -27,7 +27,10 @@ export function setupForms(
     registration,
     localDev,
   );
-  const sections = [...owners.sections.values()].map(({ form }) => {
+  const setupSections = new Map(
+    [...owners.sections].filter(([, binding]) => !binding.adminOnly),
+  );
+  const sections = [...setupSections.values()].map(({ form }) => {
     const values = Object.fromEntries(
       Object.entries(form.values).filter(
         ([key]) => !form.secretFields?.includes(key),
@@ -37,7 +40,7 @@ export function setupForms(
   });
 
   function sectionDraft(section: string, draft: SetupDraft) {
-    const binding = owners.sections.get(section)!;
+    const binding = setupSections.get(section)!;
     const permitted = new Set([section, ...(binding.dependencies ?? [])]);
     return Object.fromEntries(
       Object.entries(draft).filter(([id]) => permitted.has(id)),
@@ -52,7 +55,7 @@ export function setupForms(
     const draft = input === undefined ? {} : asRecord(input);
     const result: SetupDraft = {};
     for (const [id, submitted] of Object.entries(draft)) {
-      const binding = owners.sections.get(id);
+      const binding = setupSections.get(id);
       if (!binding)
         throw new InvalidSetupSettings('This setup section is unavailable.');
       const { form } = binding;
@@ -94,13 +97,13 @@ export function setupForms(
     }
     if (required) {
       for (const id of registration.profile?.requiredSections ?? []) {
-        if (!owners.sections.has(id))
+        if (!setupSections.has(id))
           throw new InvalidSetupSettings(
             'A required setup contribution is unavailable.',
           );
         if (!Object.hasOwn(result, id))
           throw new InvalidSetupSettings(
-            `Complete ${owners.sections.get(id)!.form.title}.`,
+            `Complete ${setupSections.get(id)!.form.title}.`,
           );
       }
     }
@@ -110,7 +113,7 @@ export function setupForms(
   async function prepare(draft: SetupDraft, session: string) {
     let document: SettingsRevision = { version: 2 };
     for (const [id, values] of Object.entries(draft)) {
-      const binding = owners.sections.get(id)!;
+      const binding = setupSections.get(id)!;
       const prepared = binding.prepare
         ? await binding.prepare(values, {
             session,
@@ -129,7 +132,7 @@ export function setupForms(
     legacy = false,
   ) {
     const draft = validateDraft(input, false, legacy);
-    const binding = owners.sections.get(section);
+    const binding = setupSections.get(section);
     if (!binding?.action || !Object.hasOwn(draft, section)) {
       throw new InvalidSetupSettings('This setup action is unavailable.');
     }

@@ -246,13 +246,35 @@ describe('the sign-in barrier at the plugin boundary', () => {
     const served = await serveRegistry();
     const backend = await startBackend(
       served.url,
-      ['ansible.content.sync'],
+      ['ansible.content.sync', 'ansible.execution-environments.view'],
       false,
     );
-    await request(backend.server)
-      .post('/api/automation-content/sync')
-      .set('Authorization', mockCredentials.user.header())
-      .expect(503);
+    const api = '/api/automation-content';
+    const authorization = mockCredentials.user.header();
+    const registries = await request(backend.server)
+      .get(`${api}/registries`)
+      .set('Authorization', authorization)
+      .expect(200);
+    expect(registries.body.manualSyncEnabled).toBe(false);
+
+    for (const path of ['sync', 'registries/e2e/sync']) {
+      const response = await request(backend.server)
+        .post(`${api}/${path}`)
+        .set('Authorization', authorization)
+        .expect(503);
+      expect(response.body.code).toBe('MANUAL_SYNC_DISABLED');
+    }
+    const scheduler = await request(backend.server)
+      .get(`${api}/.backstage/scheduler/v1/tasks`)
+      .set('Authorization', authorization)
+      .expect(200);
+    expect(scheduler.body.tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          taskId: 'content-management-store-refresh-e2e',
+        }),
+      ]),
+    );
     expect(served.registry.requests).toHaveLength(0);
   });
 

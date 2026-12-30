@@ -16,6 +16,7 @@
 import { Link } from '@backstage/core-components';
 import { Tool } from '@backstage/plugin-home';
 import OpenInNew from '@material-ui/icons/OpenInNew';
+import { automationHubShortcutPath } from '@ansible/aap-common';
 import { WorkspaceIcon } from '../WorkspaceIcon';
 import { DocumentIcon } from '../DocumentIcon';
 
@@ -75,7 +76,7 @@ export const discoverContent: IQuickAccessLinks = {
   showButton: true,
   button: {
     text: 'Go to Automation Hub',
-    url: 'app-config:ansible.automationHub.baseUrl',
+    url: `app-config:${automationHubShortcutPath}`,
     fallbackUrl: 'https://console.redhat.com/ansible/automation-hub/',
     isExternalUrl: true,
   },

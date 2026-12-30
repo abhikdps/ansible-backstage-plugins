@@ -14,7 +14,9 @@ import {
   convertLegacyRouteRef,
 } from '@backstage/core-compat-api';
 import {
+  aapAutomationHubSettings,
   aapConnectionSettings,
+  aapFeedbackSettings,
   aapIdentitySyncSettings,
   aapTemplateSyncSettings,
 } from '@ansible/aap-common';
@@ -39,6 +41,14 @@ const ansiblePlugin: FrontendPlugin = createFrontendPlugin({
     AdminSettingsBlueprint.make({
       name: 'aap-template-sync',
       params: { settings: aapTemplateSyncSettings },
+    }),
+    AdminSettingsBlueprint.make({
+      name: 'automation-hub-shortcut',
+      params: { settings: aapAutomationHubSettings },
+    }),
+    AdminSettingsBlueprint.make({
+      name: 'feedback',
+      params: { settings: aapFeedbackSettings },
     }),
     PageBlueprint.make({
       params: {

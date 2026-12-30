@@ -51,7 +51,7 @@ export interface Config {
      */
     feedback?: {
       /**
-       * Enable or disable the feedback form. Defaults to true.
+       * Show the feedback button on the Ansible page. Defaults to false.
        * @visibility frontend
        */
       enabled?: boolean;

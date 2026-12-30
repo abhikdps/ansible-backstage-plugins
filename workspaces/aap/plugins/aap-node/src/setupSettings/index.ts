@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import type { Config } from '@backstage/config';
 import {
   aapConnectionPaths,
+  aapFeedbackPath,
+  aapFeedbackSettings,
   aapSetupSettings,
   aapTlsPaths,
   type AapSetupConnection,
 } from '@ansible/aap-common';
 import {
+  booleanStartupSetting,
   InvalidSetupSettings,
   operatorLock,
   type SettingsOwnerFactory,
@@ -14,6 +17,7 @@ import {
   type Values,
 } from '@ansible/portal-plugin-node';
 import { aapAdminSettings } from './admin';
+import { automationHubBinding } from './automationHub';
 import {
   canonicalBase,
   discoverOrganizations,
@@ -253,6 +257,14 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
     isLocked,
     'jobTemplates',
   );
+  const automationHub = automationHubBinding(config);
+  const feedback = booleanStartupSetting({
+    settings: aapFeedbackSettings,
+    name: 'enabled',
+    path: aapFeedbackPath,
+    defaultValue: false,
+    frontend: true,
+  });
   return {
     id: 'aap',
     legacyKeys: ['aap', 'identity'],
@@ -260,6 +272,8 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
       aapAdminSettings(environment, localDev),
       identitySync.admin,
       templateSync.admin,
+      automationHub.admin,
+      feedback.admin,
     ],
     sections: [
       {
@@ -384,6 +398,8 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
       },
       identitySync.setup,
       templateSync.setup,
+      automationHub.setup,
+      feedback.setup,
     ],
   };
 };

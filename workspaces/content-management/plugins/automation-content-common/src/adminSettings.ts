@@ -7,6 +7,29 @@ import { setupScheduleFields } from '@ansible/portal-extension-common';
 
 export const pahSettingsEnabledKey = 'ansible.portal.settings.pah.enabled';
 
+export const ociManualRefreshPath = 'automationContent.manualSync.enabled';
+export const ociManualRefreshDefault = true;
+
+export const ociManualRefreshSettings = {
+  id: 'automation-content.oci-manual-refresh',
+  title: 'OCI manual refresh',
+  category: 'Sync Settings',
+  getOperationId: 'automation-content.oci-manual-refresh.read',
+  saveOperationId: 'automation-content.oci-manual-refresh.save',
+  schema: {
+    type: 'object',
+    properties: {
+      enabled: {
+        type: 'boolean',
+        title: 'Allow manual registry refresh',
+        description:
+          'Allow users with refresh permission to request a scan. Scheduled scans continue either way.',
+      },
+    },
+  },
+  uiSchema: { enabled: { 'ui:widget': 'BooleanSwitch' } },
+} satisfies SettingsContribution & Pick<SetupSettingsSection, 'schema'>;
+
 const pahSection = {
   id: 'automation-content.pah-repository',
   title: 'Private Automation Hub repositories',

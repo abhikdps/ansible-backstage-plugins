@@ -16,6 +16,8 @@ export type Patch = readonly [path: string, value: unknown];
 export type SetupProviderBinding = {
   form: SetupSettingsForm;
   version?: number;
+  /** Project saved values at startup and keep the section outside first-boot setup. */
+  adminOnly?: boolean;
   paths: readonly string[];
   /** Public config consumed during the frontend build. Bare paths allow booleans and numbers. */
   frontendPaths?: readonly (string | { path: string; type: 'https-url' })[];
@@ -293,6 +295,77 @@ export interface SettingsOwner {
 export type SettingsOwnerFactory = (
   context: SettingsOwnerContext,
 ) => SettingsOwner | undefined;
+
+/** Bind a single restart-only boolean to its startup config path. */
+export function booleanStartupSetting({
+  settings,
+  name,
+  path,
+  defaultValue,
+  frontend = false,
+}: {
+  settings: SettingsContribution & Pick<SetupSettingsSection, 'schema'>;
+  name: string;
+  path: string;
+  defaultValue: boolean;
+  frontend?: boolean;
+}): { setup: SetupProviderBinding; admin: SettingsAdminBinding } {
+  function value(config: Config) {
+    return config.getOptionalBoolean(path);
+  }
+
+  return {
+    setup: {
+      form: { ...settings, locked: {}, values: {} },
+      adminOnly: true,
+      paths: [path],
+      frontendPaths: frontend ? [path] : undefined,
+      project: values => {
+        if (typeof values[name] !== 'boolean') {
+          throw new InvalidSetupSettings('This setting requires a boolean.');
+        }
+        return [[path, values[name]]];
+      },
+    },
+    admin: {
+      settings,
+      read({ document, effective, field }) {
+        const source = field([path]);
+        const current = value(effective(document));
+        return {
+          values: { [name]: current ?? defaultValue },
+          fields: {
+            [name]: source.locked
+              ? { ...source, reason: operatorLock }
+              : {
+                  ...source,
+                  source: current === undefined ? 'default' : source.source,
+                },
+          },
+        };
+      },
+      update({ document, effective, field }, patch) {
+        if (field([path]).locked) throw new InvalidSetupSettings(operatorLock);
+        if (
+          Object.keys(patch).length !== 1 ||
+          typeof patch[name] !== 'boolean'
+        ) {
+          throw new InvalidSetupSettings('This setting requires a boolean.');
+        }
+        if (patch[name] === (value(effective(document)) ?? defaultValue)) {
+          return document;
+        }
+        return {
+          ...document,
+          setupContributions: {
+            ...document.setupContributions,
+            [settings.id]: { version: 1, values: { [name]: patch[name] } },
+          },
+        };
+      },
+    },
+  };
+}
 
 export interface SetupProfile {
   requiredSections: readonly string[];

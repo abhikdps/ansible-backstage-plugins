@@ -20,6 +20,7 @@ import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router';
 import { Fab, Typography, makeStyles } from '@material-ui/core';
 import Comment from '@material-ui/icons/Comment';
 import { useApi, configApiRef } from '@backstage/core-plugin-api';
+import { aapFeedbackPath } from '@ansible/aap-common';
 
 import { EntityOverviewContent } from '../OverviewContent';
 import { EntityCatalogContent } from '../CatalogContent';
@@ -82,8 +83,7 @@ export const AnsiblePage = () => {
   const handleOpen = () => setOpen(true);
   const handleClose = () => setOpen(false);
 
-  const feedbackEnabled =
-    config.getOptionalBoolean('ansible.feedback.enabled') ?? false;
+  const feedbackEnabled = config.getOptionalBoolean(aapFeedbackPath) ?? false;
 
   const selectedTabIndex = tabs.findIndex(item => item.nav === section);
   const [selectedTab, setSelectedTab] = useState<any>(0);

@@ -39,6 +39,43 @@ export const aapConnectionSettings: SettingsContribution = {
   },
 };
 
+export const automationHubShortcutPath = 'ansible.automationHub.baseUrl';
+export const aapFeedbackPath = 'ansible.feedback.enabled';
+
+export const aapAutomationHubSettings = {
+  id: 'ansible.automation-hub-shortcut',
+  title: 'Automation Hub shortcut',
+  category: 'Ansible',
+  getOperationId: 'ansible.automation-hub-shortcut.read',
+  saveOperationId: 'ansible.automation-hub-shortcut.save',
+  schema: {
+    type: 'object',
+    properties: {
+      endpoint: {
+        type: 'string',
+        title: 'Automation Hub destination',
+        description:
+          'Used by the Automation Hub shortcut on the Ansible overview.',
+      },
+    },
+  },
+} satisfies SettingsContribution & Pick<SetupSettingsSection, 'schema'>;
+
+export const aapFeedbackSettings = {
+  id: 'ansible.feedback',
+  title: 'Feedback',
+  category: 'Ansible',
+  getOperationId: 'ansible.feedback.read',
+  saveOperationId: 'ansible.feedback.save',
+  schema: {
+    type: 'object',
+    properties: {
+      enabled: { type: 'boolean', title: 'Show feedback button' },
+    },
+  },
+  uiSchema: { enabled: { 'ui:widget': 'BooleanSwitch' } },
+} satisfies SettingsContribution & Pick<SetupSettingsSection, 'schema'>;
+
 export const aapSetupSettings: SetupSettingsSection = {
   ...connectionSection,
   secretFields: ['token', 'clientSecret'],

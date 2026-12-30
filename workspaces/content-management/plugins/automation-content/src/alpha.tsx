@@ -1,4 +1,5 @@
 import {
+  ociManualRefreshSettings,
   pahRepositorySettings,
   pahSettingsEnabledKey,
 } from '@ansible/automation-content-common/adminSettings';
@@ -136,6 +137,10 @@ const automationContentPlugin: FrontendPlugin = createFrontendPlugin({
             )
           ).OciDiscoverySettingsEditor,
       },
+    }),
+    AdminSettingsBlueprint.make({
+      name: 'oci-manual-refresh',
+      params: { settings: ociManualRefreshSettings },
     }),
     AdminSettingsBlueprint.make({
       name: 'pah-repository',
