@@ -44,6 +44,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./adminSettings": "./src/adminSettings.ts",
+    "./setupSettings": "./src/setupSettings.ts",
     "./permissions": "./src/permissions.ts",
     "./eeRepository": "./src/eeRepository.ts",
     "./package.json": "./package.json",
@@ -54,6 +55,9 @@
     "*": {
       "adminSettings": [
         "src/adminSettings.ts"
+      ],
+      "setupSettings": [
+        "src/setupSettings.ts"
       ],
       "permissions": [
         "src/permissions.ts"

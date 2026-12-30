@@ -7,6 +7,7 @@ import type {
   SetupSettingField,
   SetupSettingsForm,
   SetupSettingsSection,
+  SetupSettingsSchema,
 } from '@ansible/portal-extension-common';
 
 export type Values = Record<string, unknown>;
@@ -184,6 +185,58 @@ export function withRowChoices(
       },
     },
   };
+}
+
+function isValid(field: SetupSettingField, value: unknown): boolean {
+  switch (field.type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'integer':
+      return (
+        typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= (field.minimum ?? Number.MIN_SAFE_INTEGER) &&
+        value <= (field.maximum ?? Number.MAX_SAFE_INTEGER)
+      );
+    case 'string':
+      return (
+        typeof value === 'string' &&
+        value.length >= (field.minLength ?? 0) &&
+        value.length <= (field.maxLength ?? 2048) &&
+        (!field.options ||
+          field.options.some(option => option.value === value)) &&
+        (!field.pattern || new RegExp(field.pattern).test(value))
+      );
+    case 'array':
+      return (
+        Array.isArray(value) &&
+        value.length <= (field.maxItems ?? 30) &&
+        value.every(
+          entry =>
+            entry &&
+            typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            matchesSetupSchema(field.items, entry),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+export function matchesSetupSchema(
+  schema: SetupSettingsSchema,
+  values: Record<string, unknown>,
+) {
+  return (
+    schema.type === 'object' &&
+    (schema.required ?? []).every(key => Object.hasOwn(values, key)) &&
+    Object.entries(values).every(
+      ([key, value]) =>
+        Object.hasOwn(schema.properties, key) &&
+        isValid(schema.properties[key], value),
+    )
+  );
 }
 
 export type SettingsRevision = Record<string, unknown> & {

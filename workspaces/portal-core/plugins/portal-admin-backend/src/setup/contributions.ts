@@ -1,10 +1,7 @@
 import type { Config } from '@backstage/config';
-import type {
-  SetupSettingField,
-  SetupSettingsSchema,
-} from '@ansible/portal-extension-common';
 import {
   InvalidSetupSettings,
+  matchesSetupSchema,
   type PortalSettingsRegistration,
   type SettingsRevision,
   type SetupDraft,
@@ -16,52 +13,6 @@ function asRecord(value: unknown): Record<string, unknown> {
     throw new InvalidSetupSettings('Expected a settings object.');
   }
   return value as Record<string, unknown>;
-}
-
-function isValid(field: SetupSettingField, value: unknown): boolean {
-  switch (field.type) {
-    case 'boolean':
-      return typeof value === 'boolean';
-    case 'integer':
-      return (
-        typeof value === 'number' &&
-        Number.isSafeInteger(value) &&
-        value >= (field.minimum ?? Number.MIN_SAFE_INTEGER) &&
-        value <= (field.maximum ?? Number.MAX_SAFE_INTEGER)
-      );
-    case 'string':
-      return (
-        typeof value === 'string' &&
-        value.length >= (field.minLength ?? 0) &&
-        value.length <= (field.maxLength ?? 2048) &&
-        (!field.options ||
-          field.options.some(option => option.value === value)) &&
-        (!field.pattern || new RegExp(field.pattern).test(value))
-      );
-    case 'array':
-      return (
-        Array.isArray(value) &&
-        value.length <= (field.maxItems ?? 30) &&
-        value.every(entry => matchesSchema(field.items, asRecord(entry)))
-      );
-    default:
-      return false;
-  }
-}
-
-function matchesSchema(
-  schema: SetupSettingsSchema,
-  values: Record<string, unknown>,
-) {
-  return (
-    schema.type === 'object' &&
-    (schema.required ?? []).every(key => Object.hasOwn(values, key)) &&
-    Object.entries(values).every(
-      ([key, value]) =>
-        Object.hasOwn(schema.properties, key) &&
-        isValid(schema.properties[key], value),
-    )
-  );
 }
 
 export function setupForms(
@@ -130,7 +81,7 @@ export function setupForms(
               values[field] === form.values[field]
             ),
         ) ||
-        !matchesSchema(form.schema, values)
+        !matchesSetupSchema(form.schema, values)
       ) {
         throw new InvalidSetupSettings(
           `Check the editable fields in ${form.title}.`,

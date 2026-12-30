@@ -1,5 +1,6 @@
 import {
   setupScheduleFields,
+  type SettingsContribution,
   type SetupSettingsSection,
 } from '@ansible/portal-extension-common';
 
@@ -45,7 +46,8 @@ export const gitDiscoverySetupSettings: SetupSettingsSection = {
             galaxyFilePaths: {
               type: 'string',
               title: 'Galaxy file paths',
-              description: 'Comma-separated paths relative to the repository.',
+              description:
+                'Comma-separated directories to crawl for Galaxy files. Leave empty to start at the repository root.',
             },
             crawlDepth: {
               type: 'integer',
@@ -125,3 +127,24 @@ export const ociDiscoverySetupSettings: SetupSettingsSection = {
     },
   },
 };
+
+function discoverySettings(
+  section: SetupSettingsSection,
+): SettingsContribution {
+  const { id, title, category, schema } = section;
+  return {
+    id,
+    title,
+    category,
+    schema: { ...schema },
+    getOperationId: `${id}.read`,
+    saveOperationId: `${id}.save`,
+  };
+}
+
+export const gitDiscoverySettings = discoverySettings(
+  gitDiscoverySetupSettings,
+);
+export const ociDiscoverySettings = discoverySettings(
+  ociDiscoverySetupSettings,
+);

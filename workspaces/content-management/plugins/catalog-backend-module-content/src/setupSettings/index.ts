@@ -35,11 +35,10 @@ export const contentManagementSettingsOwner: SettingsOwnerFactory = ({
     : 'catalog.providers.rhaap';
   const provider = `${root}.${environment}`;
   const isLocked = (path: string) => field([path]).locked;
-  const sections = [
-    gitBinding(config, provider, isLocked),
-    ociBinding(config, isLocked),
-  ];
-  const admin: SettingsAdminBinding[] = [];
+  const git = gitBinding(config, provider, isLocked);
+  const oci = ociBinding(config, isLocked);
+  const sections = [git.setup, oci.setup];
+  const admin: SettingsAdminBinding[] = [git.admin, oci.admin];
   if (config.getOptionalBoolean(pahSettingsEnabledKey)) {
     const repositoriesPath = pahRepositoryPath(root, environment);
     const sync = `${provider}.sync.pahCollections`;

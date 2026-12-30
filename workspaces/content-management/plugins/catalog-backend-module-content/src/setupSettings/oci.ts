@@ -1,5 +1,8 @@
 import type { Config } from '@backstage/config';
-import { ociDiscoverySetupSettings } from '@ansible/automation-content-common';
+import {
+  ociDiscoverySettings,
+  ociDiscoverySetupSettings,
+} from '@ansible/automation-content-common/setupSettings';
 import {
   asCsv,
   commaList,
@@ -16,13 +19,11 @@ import {
   type SetupProviderBinding,
   type Values,
 } from '@ansible/portal-plugin-node';
+import { discoveryAdminSettings } from './discoveryAdmin';
 
 const ociRoot = 'catalog.providers.automationContent';
 
-export function ociBinding(
-  config: Config,
-  isLocked: IsLocked,
-): SetupProviderBinding {
+export function ociBinding(config: Config, isLocked: IsLocked) {
   const registriesPath = `${ociRoot}.registries`;
   const ownerPath = `${ociRoot}.owner`;
   const approvals =
@@ -34,14 +35,19 @@ export function ociBinding(
     throw new Error('Approved OCI registry names must be unique.');
   }
   const existing = config.getOptionalConfigArray(registriesPath) ?? [];
+  const configPaths = { owner: ownerPath, registries: registriesPath };
+  const choices = [...permitted.keys()].map(name => ({
+    value: name,
+    label: name,
+  }));
   const form = formFor(
     withRowChoices(
       ociDiscoverySetupSettings,
       'registries',
       'registry',
-      [...permitted.keys()].map(name => ({ value: name, label: name })),
+      choices,
     ),
-    { owner: ownerPath, registries: registriesPath },
+    configPaths,
     {
       owner: config.getOptionalString(ownerPath),
       registries: existing.map(entry => ({
@@ -68,7 +74,7 @@ export function ociBinding(
     form.locked.owner ??= 'Available when a registry is configured.';
   }
 
-  return {
+  const setup: SetupProviderBinding = {
     form,
     paths: [ociRoot],
     project(values) {
@@ -167,5 +173,11 @@ export function ociBinding(
       result.push([registriesPath, registries]);
       return result;
     },
+  };
+  return {
+    setup,
+    admin: discoveryAdminSettings(ociDiscoverySettings, setup, configPaths, {
+      registries: choices,
+    }),
   };
 }

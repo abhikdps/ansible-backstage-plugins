@@ -2,6 +2,10 @@ import {
   pahRepositorySettings,
   pahSettingsEnabledKey,
 } from '@ansible/automation-content-common/adminSettings';
+import {
+  gitDiscoverySettings,
+  ociDiscoverySettings,
+} from '@ansible/automation-content-common/setupSettings';
 import ExtensionIcon from '@mui/icons-material/Extension';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import {
@@ -109,6 +113,30 @@ const automationContentPlugin: FrontendPlugin = createFrontendPlugin({
     templates: templatesRouteRef,
   },
   extensions: [
+    AdminSettingsBlueprint.make({
+      name: 'git-discovery',
+      params: {
+        settings: gitDiscoverySettings,
+        loadEditor: async () =>
+          (
+            await import(
+              './components/DiscoverySettings/DiscoverySettingsEditor'
+            )
+          ).GitDiscoverySettingsEditor,
+      },
+    }),
+    AdminSettingsBlueprint.make({
+      name: 'oci-discovery',
+      params: {
+        settings: ociDiscoverySettings,
+        loadEditor: async () =>
+          (
+            await import(
+              './components/DiscoverySettings/DiscoverySettingsEditor'
+            )
+          ).OciDiscoverySettingsEditor,
+      },
+    }),
     AdminSettingsBlueprint.make({
       name: 'pah-repository',
       params: {

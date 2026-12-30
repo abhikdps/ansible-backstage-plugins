@@ -1,5 +1,8 @@
 import type { Config } from '@backstage/config';
-import { gitDiscoverySetupSettings } from '@ansible/automation-content-common';
+import {
+  gitDiscoverySettings,
+  gitDiscoverySetupSettings,
+} from '@ansible/automation-content-common/setupSettings';
 import {
   asCsv,
   commaList,
@@ -16,6 +19,7 @@ import {
   type SetupProviderBinding,
   type Values,
 } from '@ansible/portal-plugin-node';
+import { discoveryAdminSettings } from './discoveryAdmin';
 
 function configuredGitSources(config: Config, path: string) {
   return (['github', 'gitlab'] as const).flatMap(kind =>
@@ -36,11 +40,7 @@ function configuredGitSources(config: Config, path: string) {
   );
 }
 
-export function gitBinding(
-  config: Config,
-  root: string,
-  isLocked: IsLocked,
-): SetupProviderBinding {
+export function gitBinding(config: Config, root: string, isLocked: IsLocked) {
   const path = `${root}.sync.ansibleGitContents`;
   const enabledPath = `${path}.enabled`;
   const schedulePath = `${path}.schedule`;
@@ -68,18 +68,18 @@ export function gitBinding(
     config.getOptionalBoolean(enabledPath) ?? config.has(providers);
   const existing = configuredGitSources(config, providers);
   const fallback = { frequency: 120, timeout: 30 };
+  const configPaths = {
+    enabled: enabledPath,
+    sources: providers,
+    ...scheduleFields(schedulePath),
+  };
+  const choices = [...permitted.values()].map(({ value, label }) => ({
+    value,
+    label,
+  }));
   const form = formFor(
-    withRowChoices(
-      gitDiscoverySetupSettings,
-      'sources',
-      'connection',
-      [...permitted.values()].map(({ value, label }) => ({ value, label })),
-    ),
-    {
-      enabled: enabledPath,
-      sources: providers,
-      ...scheduleFields(schedulePath),
-    },
+    withRowChoices(gitDiscoverySetupSettings, 'sources', 'connection', choices),
+    configPaths,
     {
       enabled,
       sources: existing,
@@ -91,7 +91,7 @@ export function gitBinding(
     form.locked.sources =
       'Add an approved GitHub or GitLab integration in deployment configuration.';
   }
-  return {
+  const setup: SetupProviderBinding = {
     form,
     paths: [path],
     project(values) {
@@ -192,5 +192,11 @@ export function gitBinding(
       result.push([providers, byProvider]);
       return result;
     },
+  };
+  return {
+    setup,
+    admin: discoveryAdminSettings(gitDiscoverySettings, setup, configPaths, {
+      sources: choices,
+    }),
   };
 }
