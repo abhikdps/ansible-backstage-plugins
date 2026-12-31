@@ -380,6 +380,8 @@ export function booleanStartupSetting({
 
 export interface SetupProfile {
   requiredSections: readonly string[];
+  /** Owner endpoint reporting whether the running sign-in configuration is verified. */
+  signInStatus?: { pluginId: string; path: string };
   configurationState(config: Config): 'empty' | 'partial' | 'complete';
   permitsRemoteSetup(config: Config): boolean;
   // Compatibility for the product's original, unversioned settings and setup clients.

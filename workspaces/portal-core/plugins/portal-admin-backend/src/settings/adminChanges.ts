@@ -3,6 +3,11 @@ import type { AdminSettingsApply } from '@ansible/portal-extension-common';
 import type { SetupProfile, Values } from '@ansible/portal-plugin-node';
 import type { settingsOwners } from './owners';
 import {
+  readRollout,
+  rolloutPending,
+  type RolloutTarget,
+} from './rolloutStore';
+import {
   isLocalRestartPending,
   readLocalRestart,
   readRevision,
@@ -28,6 +33,8 @@ export function createAdminChanges({
   decodeLegacy,
   localRestart,
   fileBaseline,
+  deployment,
+  readSignInReady,
 }: {
   db: SettingsDb;
   owners: Owners;
@@ -36,6 +43,8 @@ export function createAdminChanges({
   decodeLegacy?: SetupProfile['decodeLegacy'];
   localRestart?: boolean;
   fileBaseline?: boolean;
+  deployment?: RolloutTarget;
+  readSignInReady?: () => Promise<boolean | undefined>;
 }) {
   async function load() {
     const state = await readSelection(db);
@@ -57,6 +66,7 @@ export function createAdminChanges({
     return {
       state,
       restart,
+      rollout: deployment ? await readRollout(db) : undefined,
       document: expected?.document ?? { version: 2 as const },
     };
   }
@@ -65,7 +75,10 @@ export function createAdminChanges({
     snapshot: Awaited<ReturnType<typeof load>>,
     changes: AdminChange[],
   ) {
-    if (isLocalRestartPending(snapshot.restart)) {
+    if (
+      isLocalRestartPending(snapshot.restart) ||
+      rolloutPending(snapshot.rollout)
+    ) {
       throw new SettingsConflict(
         'The Portal is applying settings. Wait for the restart to finish.',
       );
@@ -86,9 +99,24 @@ export function createAdminChanges({
       candidate = updated;
     }
     const automatic =
-      !!localRestart && changed.some(change => change.binding.automaticRestart);
+      changed.length > 0 &&
+      (!!deployment ||
+        (!!localRestart &&
+          changed.some(change => change.binding.automaticRestart)));
+    if (
+      changed.length &&
+      snapshot.rollout?.state === 'applied' &&
+      snapshot.rollout.requires_sign_in &&
+      (deployment?.revision !== snapshot.rollout.candidate ||
+        (await readSignInReady?.()) !== true)
+    ) {
+      throw new SettingsConflict(
+        'Complete administrator sign-in or roll back the deployment before saving more settings.',
+      );
+    }
     if (
       automatic &&
+      !deployment &&
       snapshot.state.verified_revision !== snapshot.state.selected_revision
     ) {
       throw new SettingsConflict(
@@ -143,11 +171,15 @@ export function createAdminChanges({
         environment,
         prepared.candidate,
         key,
-        automatic,
+        automatic && !deployment,
         {
           actor,
           action,
           sections: prepared.changed.map(change => change.binding.settings.id),
+        },
+        deployment && {
+          previous: deployment,
+          requiresSignIn: prepared.requiresSignIn,
         },
       ),
     );

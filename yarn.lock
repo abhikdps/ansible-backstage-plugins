@@ -850,6 +850,7 @@ __metadata:
   bin:
     portal-settings: bin/portal-settings.cjs
     portal-settings-project: bin/portal-settings-project.cjs
+    portal-settings-rollout: bin/portal-settings-rollout.cjs
   languageName: unknown
   linkType: soft
 
@@ -26609,6 +26610,7 @@ __metadata:
     "@types/supertest": "npm:^6.0.3"
     app: "link:../app"
     better-sqlite3: "npm:^12.0.0"
+    esbuild: "npm:0.25.8"
     express: "npm:^5.1.0"
     jiti: "npm:2.4.2"
     node-gyp: "npm:^10.0.0"

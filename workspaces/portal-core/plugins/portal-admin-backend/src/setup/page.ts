@@ -4,6 +4,7 @@ import { SETUP_PATH, type LocalSetup } from './config';
 export type SetupPageSettings = {
   enabled: boolean;
   pendingRestart?: boolean;
+  deploymentRollout?: boolean;
   revision?: string;
   wizard?: LocalSetup['wizard'];
   legacyForm?: SetupSettingsForm;
@@ -69,7 +70,7 @@ export function setupPage(
     <script defer src="${SETUP_PATH}/wizard.js"></script>
   </head>
   <body>
-    <div id="portal-setup" data-claimed="${active}" data-pending="${Boolean(settings?.pendingRestart)}" data-revision="${escapeHtml(settings?.revision ?? '')}" data-app-url="${escapeHtml(wizard.appUrl)}" data-local-dev="${wizard.localDev}" data-save-label="${wizard.localDev ? 'Save and restart' : 'Save settings for restart'}" data-message="${escapeHtml(message ?? '')}"></div>
+    <div id="portal-setup" data-claimed="${active}" data-pending="${Boolean(settings?.pendingRestart)}" data-revision="${escapeHtml(settings?.revision ?? '')}" data-app-url="${escapeHtml(wizard.appUrl)}" data-local-dev="${wizard.localDev}" data-deployment-rollout="${Boolean(settings?.deploymentRollout)}" data-save-label="${wizard.localDev || settings?.deploymentRollout ? 'Save and restart' : 'Save settings for restart'}" data-message="${escapeHtml(message ?? '')}"></div>
   </body>
 </html>`;
   }

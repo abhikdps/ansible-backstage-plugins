@@ -73,6 +73,7 @@ const deploymentPaths = [
   'permission',
   'ansible.portal.onboarding',
   'ansible.portal.settings.cli',
+  'ansible.portal.settings.rollout',
   'ansible.portal.settings.projectedRevision',
 ];
 

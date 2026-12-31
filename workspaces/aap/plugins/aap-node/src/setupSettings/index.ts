@@ -67,6 +67,7 @@ function configurationState(config: Config) {
 }
 
 export const aapSetupProfile: SetupProfile = {
+  signInStatus: { pluginId: 'auth', path: '/rhaap/lifecycle' },
   requiredSections: [connectionId, scopeId],
   configurationState,
   permitsRemoteSetup: config =>

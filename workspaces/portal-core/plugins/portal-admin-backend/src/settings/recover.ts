@@ -5,6 +5,7 @@ import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
 import { portalSettingsEnabled, withSettingsDatabase } from './bootstrap';
 import { readLocalSetup } from '../setup/config';
 import { createSetupSessions } from '../setup/sessions';
+import { rolloutEnabled } from './rolloutStore';
 import {
   migrateSettings,
   recoverSettings,
@@ -30,6 +31,11 @@ export async function recoverPortalSettings(
     ConfigSources.default({ watch: false }),
   );
   config.close();
+  if (rolloutEnabled(config)) {
+    throw new Error(
+      'Use portal-settings-rollout rollback for a deployment-managed Portal.',
+    );
+  }
   if (!portalSettingsEnabled(config)) {
     throw new Error(
       'Enable local portal settings in the operator configuration.',

@@ -2,12 +2,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const compiled = path.join(__dirname, '../dist/projection.cjs.js');
-const { projectPortalSettings } = fs.existsSync(compiled)
-  ? require(compiled)
-  : require('jiti').createJiti(__filename)('../src/settings/project.ts');
+const source = path.join(__dirname, '../src/settings/project.ts');
+const { projectPortalSettings, loadSettingsCatalog } = fs.existsSync(source)
+  ? require('jiti').createJiti(__filename)(source)
+  : require('../dist/projection.cjs.js');
 
-projectPortalSettings({ owners: [] }).catch(error => {
-  process.stderr.write(`${error.message}\n`);
-  process.exitCode = 1;
-});
+Promise.resolve()
+  .then(() => projectPortalSettings(loadSettingsCatalog() ?? { owners: [] }))
+  .catch(error => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });

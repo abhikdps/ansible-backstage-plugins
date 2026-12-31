@@ -25,6 +25,13 @@ import { settingsKey } from './crypto';
 import { emptySettingsRegistration, settingsOwners } from './owners';
 import { mountAdminSettings } from './adminRouter';
 import {
+  canBootRevision,
+  readRollout,
+  rolloutEnabled,
+  type RolloutTarget,
+} from './rolloutStore';
+import { mountRolloutReadiness, rolloutRestart } from './rolloutStatus';
+import {
   migrateSettings,
   readLocalRestart,
   readRevision,
@@ -43,6 +50,7 @@ export type PortalBoot = {
   operatorSources?: ConfigSourceData[];
   projection?: ConfigSourceData;
   fileBaseline?: boolean;
+  deployment?: RolloutTarget;
 };
 
 export const portalBootRef = createServiceRef<PortalBoot>({
@@ -90,17 +98,19 @@ export async function loadPortalBoot(
   source: ConfigSource,
   logger: LoggerService,
   registration: PortalSettingsRegistration = emptySettingsRegistration,
+  stock?: { mountedRevision?: string },
 ): Promise<PortalBoot> {
   const stream = source.readConfigData();
   const { value } = await stream.next();
   await stream.return();
-  return readPortalBoot(value?.configs ?? [], logger, registration);
+  return readPortalBoot(value?.configs ?? [], logger, registration, stock);
 }
 
 async function readPortalBoot(
   allSources: ConfigSourceData[],
   logger: LoggerService,
   registration: PortalSettingsRegistration,
+  stock?: { mountedRevision?: string },
 ): Promise<PortalBoot> {
   const sourcesAtBoot = allSources.filter(
     source =>
@@ -118,6 +128,10 @@ async function readPortalBoot(
   return withSettingsDatabase(config, logger, async db => {
     const selected = await readSelection(db);
     const profile = registration.profile;
+    const rollout =
+      stock && rolloutEnabled(config) ? await readRollout(db) : undefined;
+    const mounted = stock?.mountedRevision;
+    const managed = !!stock && rolloutEnabled(config);
     if (
       selected.mode === 'file' &&
       profile &&
@@ -127,17 +141,43 @@ async function readPortalBoot(
         'Restore the complete operator-file settings baseline before startup.',
       );
     }
-    if (selected.mode !== 'revision') {
+    if (
+      stock &&
+      !mounted &&
+      managed &&
+      rollout?.active_revision &&
+      !(rollout.state === 'restoring' && rollout.previous_mode !== 'revision')
+    ) {
+      throw new Error(
+        'Mount the authorized Portal deployment revision before startup.',
+      );
+    }
+    if (stock ? !mounted : selected.mode !== 'revision') {
       const fileBaseline = profile?.configurationState(config) === 'complete';
       return {
         config,
         registration,
         ...(fileBaseline && { fileBaseline, operatorSources: sourcesAtBoot }),
+        ...(managed && {
+          deployment: { mode: fileBaseline ? 'file' : 'setup', revision: null },
+        }),
       };
     }
-    const revision = selected.selected_revision;
+    const revision = mounted ?? selected.selected_revision;
     if (!revision) {
       throw new Error('Portal settings require a selected revision.');
+    }
+    if (
+      mounted &&
+      !(managed
+        ? canBootRevision(rollout, mounted) ||
+          ((!rollout || rollout.state === 'idle') &&
+            selected.verified_revision === mounted)
+        : selected.selected_revision === mounted)
+    ) {
+      throw new Error(
+        'The mounted Portal settings revision is not authorized for this deployment.',
+      );
     }
     const saved = await readRevision(
       db,
@@ -194,6 +234,7 @@ async function readPortalBoot(
       operatorSources: sourcesAtBoot,
       projection,
       registration,
+      ...(managed && { deployment: { mode: 'revision', revision } }),
     };
   });
 }
@@ -227,7 +268,7 @@ export function createRunningSettingsPlugin(
   boot: PortalBoot,
   localRestart = false,
 ) {
-  const { revision, sources, operatorSources, fileBaseline } = boot;
+  const { revision, sources, operatorSources, fileBaseline, deployment } = boot;
   if ((!revision && !fileBaseline) || !operatorSources) {
     return undefined;
   }
@@ -240,6 +281,7 @@ export function createRunningSettingsPlugin(
           lifecycle: coreServices.rootLifecycle,
           logger: coreServices.logger,
           router: coreServices.httpRouter,
+          discovery: coreServices.discovery,
           httpAuth: coreServices.httpAuth,
           permissions: coreServices.permissions,
           registry: coreServices.permissionsRegistry,
@@ -249,6 +291,7 @@ export function createRunningSettingsPlugin(
           lifecycle,
           logger,
           router,
+          discovery,
           httpAuth,
           permissions,
           registry,
@@ -256,17 +299,30 @@ export function createRunningSettingsPlugin(
           const db = await database.getClient();
           await migrateSettings(db);
           let running = false;
-          if (revision) {
+          if (deployment) {
+            mountRolloutReadiness(router, deployment, () => running);
+            lifecycle.addStartupHook(async () => {
+              running = true;
+            });
+          }
+          if (revision || deployment) {
             const status = express.Router();
             status.get('/setup/status', async (_request, response) => {
-              const restart = localRestart
+              const supervisorRestart = localRestart
                 ? await readLocalRestart(db)
                 : undefined;
+              const restart = deployment
+                ? rolloutRestart(await readRollout(db))
+                : supervisorRestart;
+              const activating =
+                deployment &&
+                restart?.revision === revision &&
+                restart?.state === 'starting';
               response.set('Cache-Control', 'no-store').json(
-                running
+                running && !activating
                   ? {
                       state: 'running',
-                      revision,
+                      revision: revision ?? null,
                       ...(restart && {
                         restart: {
                           revision: restart.revision,
@@ -282,16 +338,20 @@ export function createRunningSettingsPlugin(
               allow: 'unauthenticated',
             });
             router.use(status as unknown as Parameters<typeof router.use>[0]);
-            lifecycle.addStartupHook(async () => {
-              await verifyRevision(db, revision);
-              running = true;
-              logger.info('Portal settings revision verified at startup', {
-                revision,
-                sources,
+            if (revision) {
+              lifecycle.addStartupHook(async () => {
+                if (!deployment) await verifyRevision(db, revision);
+                running = true;
+                logger.info('Portal settings revision verified at startup', {
+                  revision,
+                  sources,
+                });
               });
-            });
+            }
           }
           if (boot.config.getOptionalBoolean('permission.enabled')) {
+            const signIn =
+              deployment && boot.registration.profile?.signInStatus;
             mountAdminSettings({
               db,
               router,
@@ -303,6 +363,25 @@ export function createRunningSettingsPlugin(
               localRestart,
               fileBaseline,
               runningRevision: revision,
+              deployment,
+              readSignInReady:
+                signIn &&
+                (async () => {
+                  try {
+                    const url = `${await discovery.getBaseUrl(signIn.pluginId)}${signIn.path}`;
+                    const response = await fetch(url, {
+                      redirect: 'error',
+                      signal: AbortSignal.timeout(2000),
+                    });
+                    if (!response.ok) {
+                      await response.body?.cancel();
+                      return undefined;
+                    }
+                    return (await response.json()).ready === true;
+                  } catch {
+                    return undefined;
+                  }
+                }),
               registration: boot.registration,
               environment:
                 boot.config.getOptionalString('auth.environment') ??

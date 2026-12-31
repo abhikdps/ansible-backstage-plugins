@@ -16,6 +16,7 @@ import {
   Text,
 } from '@backstage/ui';
 import type {
+  AdminSettingsRestart,
   SetupActionResult,
   SetupSettingsForm,
 } from '@ansible/portal-extension-common';
@@ -27,6 +28,7 @@ type Catalog = {
   sections: SetupSettingsForm[];
   appUrl: string;
   localDev: boolean;
+  deploymentRollout?: boolean;
 };
 const base = '/api/portal-admin/setup';
 
@@ -59,27 +61,33 @@ function Pending({
   revision,
   appUrl,
   localDev,
+  deploymentRollout,
 }: {
   revision: string;
   appUrl: string;
   localDev: boolean;
+  deploymentRollout?: boolean;
 }) {
+  const restartTarget = deploymentRollout
+    ? 'Portal deployment'
+    : 'local Portal';
   const [status, setStatus] = useState(
-    localDev
-      ? 'Waiting for the local Portal to restart…'
+    deploymentRollout || localDev
+      ? `Waiting for the ${restartTarget} to restart…`
       : 'Settings saved. Restart the backend to load the revision.',
   );
   const [ready, setReady] = useState(false);
+  const [retrySetup, setRetrySetup] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const deadline = Date.now() + 240_000;
     let retry: ReturnType<typeof setTimeout>;
     async function check() {
-      const current = await request<{ revision?: string; state: string }>(
-        '/status',
-        undefined,
-        controller.signal,
-      ).catch(() => undefined);
+      const current = await request<{
+        revision?: string;
+        state: string;
+        restart?: AdminSettingsRestart;
+      }>('/status', undefined, controller.signal).catch(() => undefined);
       if (controller.signal.aborted) return;
       if (
         current?.state === 'running' &&
@@ -87,9 +95,20 @@ function Pending({
       ) {
         setStatus('The saved configuration is running.');
         setReady(true);
+      } else if (
+        current?.state === 'setup' &&
+        current.restart?.revision === revision &&
+        current.restart.state === 'rolled-back'
+      ) {
+        setStatus(
+          'The rollout failed and the Portal restored enrollment. Use a new enrollment token to try again.',
+        );
+        setRetrySetup(true);
       } else if (Date.now() >= deadline) {
         setStatus(
-          'The Portal did not report the saved configuration. Check the terminal for startup or recovery details.',
+          deploymentRollout
+            ? 'The Portal did not report the saved configuration. Ask the deployment operator to check the rollout.'
+            : 'The Portal did not report the saved configuration. Check the terminal for startup or recovery details.',
         );
       } else {
         retry = setTimeout(check, 1000);
@@ -100,11 +119,12 @@ function Pending({
       controller.abort();
       clearTimeout(retry);
     };
-  }, [revision]);
+  }, [deploymentRollout, revision]);
   return (
     <Flex direction="column" gap="3">
       <Text role="status">{status}</Text>
       {ready && <Link href={appUrl}>Open portal sign-in</Link>}
+      {retrySetup && <Link href={base}>Return to enrollment</Link>}
     </Flex>
   );
 }
@@ -327,6 +347,7 @@ function Wizard({ catalog }: { catalog: Catalog }) {
         revision={revision}
         appUrl={catalog.appUrl}
         localDev={catalog.localDev}
+        deploymentRollout={catalog.deploymentRollout}
       />
     );
   return (
@@ -530,7 +551,7 @@ function Wizard({ catalog }: { catalog: Catalog }) {
               )}
               {onReview && (
                 <Button isDisabled={busy} onPress={() => void run(save)}>
-                  {catalog.localDev
+                  {catalog.localDev || catalog.deploymentRollout
                     ? 'Save and restart'
                     : 'Save settings for restart'}
                 </Button>
@@ -598,6 +619,7 @@ function Enrollment({ initial }: { initial: DOMStringMap }) {
         revision={initial.revision ?? ''}
         appUrl={initial.appUrl ?? '/'}
         localDev={initial.localDev === 'true'}
+        deploymentRollout={initial.deploymentRollout === 'true'}
       />
     );
   } else if (catalog) {

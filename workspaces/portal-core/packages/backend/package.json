@@ -10,6 +10,7 @@
   "scripts": {
     "start": "backstage-cli package start",
     "settings:recover": "node scripts/recover-settings.cjs",
+    "settings:catalog": "node scripts/build-settings-catalog.cjs",
     "build": "backstage-cli package build",
     "lint": "backstage-cli package lint",
     "test": "backstage-cli package test",
@@ -82,6 +83,7 @@
     "@backstage/plugin-scaffolder-node": "0.13.6",
     "@types/express": "^5.0.3",
     "@types/supertest": "^6.0.3",
+    "esbuild": "0.25.8",
     "jiti": "2.4.2",
     "supertest": "^7.1.1",
     "typescript": "~5.8.0"

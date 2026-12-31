@@ -7,6 +7,15 @@ import type { AdminSettingsRestart } from '@ansible/portal-extension-common';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '@backstage/backend-plugin-api';
 import { decryptSettings, encryptSettings } from './crypto';
+import {
+  recoveryTarget,
+  createRolloutStore,
+  dropRolloutStore,
+  queueRollout,
+  transitionRollout,
+  type RolloutState,
+  type RolloutTarget,
+} from './rolloutStore';
 
 export type SettingsDb = Awaited<ReturnType<DatabaseService['getClient']>>;
 export type SettingsDocument = SettingsRevision;
@@ -55,12 +64,20 @@ export async function migrateSettings(db: SettingsDb) {
   const migration = '001_create_portal_settings_revisions';
   const restartMigration = '002_local_settings_restart';
   const auditMigration = '003_settings_audit';
+  const rolloutMigration = '004_settings_rollout';
   await db.migrate.latest({
     tableName: 'portal_settings_migrations',
     migrationSource: {
-      getMigrations: async () => [migration, restartMigration, auditMigration],
+      getMigrations: async () => [
+        migration,
+        restartMigration,
+        auditMigration,
+        rolloutMigration,
+      ],
       getMigrationName: name => String(name),
       getMigration: async name => {
+        if (name === rolloutMigration)
+          return { up: createRolloutStore, down: dropRolloutStore };
         if (name === auditMigration) {
           return {
             async up(client: SettingsDb) {
@@ -204,6 +221,7 @@ export async function saveSetupRevision(
   environment: string,
   document: SettingsRevision,
   key: Buffer,
+  rollout = false,
 ) {
   const id = randomUUID();
   await transaction(revisions).insert({
@@ -219,6 +237,17 @@ export async function saveSetupRevision(
   if (updated !== 1) {
     throw new SettingsConflict('Setup already has a saved revision.');
   }
+  if (
+    rollout &&
+    !(await queueRollout(
+      transaction,
+      id,
+      { mode: 'setup', revision: null },
+      true,
+    ))
+  ) {
+    throw new SettingsConflict('A deployment rollout is already pending.');
+  }
   return id;
 }
 
@@ -230,6 +259,7 @@ export async function saveAdminRevision(
   key: Buffer,
   restart = false,
   change?: SettingsChange,
+  rollout?: { previous: RolloutTarget; requiresSignIn: boolean },
 ) {
   const id = randomUUID();
   await transaction(revisions).insert({
@@ -264,8 +294,60 @@ export async function saveAdminRevision(
   if (updated !== 1) {
     throw new SettingsConflict('Settings changed. Reload before saving.');
   }
+  if (
+    rollout &&
+    !(await queueRollout(
+      transaction,
+      id,
+      rollout.previous,
+      rollout.requiresSignIn,
+    ))
+  ) {
+    throw new SettingsConflict(
+      'The running deployment changed. Refresh before saving.',
+    );
+  }
   if (change) await auditChange(transaction, change, expected, id);
   return id;
+}
+
+export async function finishDeploymentRollout(
+  db: SettingsDb,
+  rollout: RolloutState,
+  success: boolean,
+) {
+  const target: RolloutTarget = success
+    ? { mode: 'revision', revision: rollout.candidate }
+    : recoveryTarget(rollout);
+  await db.transaction(async transaction => {
+    if (
+      !(await transitionRollout(
+        transaction,
+        rollout,
+        success ? 'applied' : 'rolled-back',
+      ))
+    ) {
+      throw new SettingsConflict('The rollout lease or candidate changed.');
+    }
+    const updated = await transaction(selection)
+      .where({ id: 1, mode: 'revision', selected_revision: rollout.candidate })
+      .update({
+        mode: target.mode,
+        selected_revision: target.revision,
+        verified_revision: target.revision,
+      });
+    if (updated !== 1)
+      throw new SettingsConflict('The rollout revision is no longer selected.');
+    await auditChange(
+      transaction,
+      {
+        actor: 'deployment-worker',
+        action: success ? 'rollout.applied' : 'rollout.rolled-back',
+      },
+      success ? rollout.previous_revision : rollout.candidate,
+      target.revision,
+    );
+  });
 }
 
 export async function readLocalRestart(

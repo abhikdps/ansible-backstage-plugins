@@ -10,6 +10,10 @@ export interface Config {
          * @visibility frontend
          */
         enabled?: boolean;
+        rollout?: {
+          /** Allow the deployment worker to activate saved startup revisions. */
+          enabled?: boolean;
+        };
         cli?: {
           /** Explicit section grants for restricted Backstage external credentials. */
           serviceAccounts?: Array<{

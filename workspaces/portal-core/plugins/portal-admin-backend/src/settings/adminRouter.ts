@@ -21,14 +21,12 @@ import express, { type ErrorRequestHandler } from 'express';
 import { createAdminChanges } from './adminChanges';
 import { mountConfiguration } from './configuration';
 import { settingsKey } from './crypto';
+import type { RolloutTarget } from './rolloutStore';
+import { rolloutRestart } from './rolloutStatus';
 import { settingsOwners } from './owners';
-import {
-  readRevision,
-  readLocalRestart,
-  readSelection,
-  SettingsConflict,
-  type SettingsDb,
-} from './store';
+import { SettingsConflict, type SettingsDb } from './store';
+
+const fileBaselineRevision = 'file-baseline';
 
 export function mountAdminSettings(options: {
   db: SettingsDb;
@@ -43,6 +41,8 @@ export function mountAdminSettings(options: {
   localRestart?: boolean;
   fileBaseline?: boolean;
   runningRevision?: string;
+  deployment?: RolloutTarget;
+  readSignInReady?: () => Promise<boolean | undefined>;
 }) {
   const {
     db,
@@ -77,6 +77,8 @@ export function mountAdminSettings(options: {
     decodeLegacy,
     localRestart,
     fileBaseline: options.fileBaseline,
+    deployment: options.deployment,
+    readSignInReady: options.readSignInReady,
   });
   mountConfiguration({
     router: api,
@@ -86,6 +88,7 @@ export function mountAdminSettings(options: {
     permissions,
     config: ConfigReader.fromConfigs(operatorSources),
     runningRevision: options.runningRevision,
+    readSignInReady: options.readSignInReady,
   });
   api.post(
     ['/settings/:operationId', '/settings/:operationId/:action'],
@@ -143,7 +146,10 @@ export function mountAdminSettings(options: {
           );
         }
         const snapshot = await changes.load();
-        if (snapshot.state.selected_revision !== expectedRevision) {
+        if (
+          (snapshot.state.selected_revision ?? fileBaselineRevision) !==
+          expectedRevision
+        ) {
           throw new SettingsConflict('Settings changed. Reload before saving.');
         }
         const prepared = await changes.prepare(snapshot, [
@@ -160,37 +166,34 @@ export function mountAdminSettings(options: {
           credentials.principal.userEntityRef,
           'settings.save',
         );
-        response.json(saved);
+        response.json({
+          ...saved,
+          revision: saved.revision ?? fileBaselineRevision,
+        });
         return;
       }
-      const state = await readSelection(db);
-      if (!state.selected_revision) {
-        response.sendStatus(404);
-        return;
-      }
-      const { document } = await readRevision(
-        db,
-        state.selected_revision,
-        key,
-        decodeLegacy,
-      );
-      const restart =
-        localRestart && section.automaticRestart
-          ? await readLocalRestart(db)
-          : undefined;
+      const { state, document, restart: local, rollout } = await changes.load();
+      const localActivation =
+        localRestart && section.automaticRestart ? local : undefined;
+      const restart = options.deployment
+        ? rolloutRestart(rollout)
+        : localActivation;
       const showRestart =
         restart &&
-        [restart.revision, restart.previousRevision].includes(
-          state.selected_revision,
-        );
+        (options.deployment ||
+          [local?.revision, local?.previousRevision].includes(
+            state.selected_revision ?? undefined,
+          ));
       response.json({
         ...section.read({
           document,
           effective: owners.effective,
           field: owners.field,
         }),
-        revision: state.selected_revision,
-        pendingRestart: state.selected_revision !== state.verified_revision,
+        revision: state.selected_revision ?? fileBaselineRevision,
+        pendingRestart:
+          state.selected_revision !== null &&
+          state.selected_revision !== state.verified_revision,
         canEdit: edit.result === AuthorizeResult.ALLOW,
         supportsApplyPreview: true,
         ...(showRestart && {

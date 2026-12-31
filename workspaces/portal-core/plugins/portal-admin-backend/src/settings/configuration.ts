@@ -15,6 +15,7 @@ import { InvalidSetupSettings, type Values } from '@ansible/portal-plugin-node';
 import type { AdminChange, createAdminChanges } from './adminChanges';
 import type { settingsOwners } from './owners';
 import { SettingsConflict } from './store';
+import { rolloutRestart } from './rolloutStatus';
 
 type Owners = ReturnType<typeof settingsOwners>;
 type Binding = NonNullable<ReturnType<Owners['headless']['get']>>;
@@ -94,6 +95,7 @@ export function mountConfiguration(options: {
   httpAuth: HttpAuthService;
   permissions: PermissionsService;
   runningRevision?: string;
+  readSignInReady?: () => Promise<boolean | undefined>;
 }) {
   const {
     router,
@@ -249,16 +251,27 @@ export function mountConfiguration(options: {
         }
         const snapshot = await changes.load();
         if (action === 'status') {
+          const restart = rolloutRestart(snapshot.rollout) ?? snapshot.restart;
+          const handoff =
+            snapshot.rollout?.requires_sign_in &&
+            snapshot.rollout?.state !== 'rolled-back';
+          const signInReady =
+            handoff && runningRevision === snapshot.rollout?.candidate
+              ? await options.readSignInReady?.()
+              : undefined;
           response.json({
             selectedRevision: snapshot.state.selected_revision,
             runningRevision: runningRevision ?? null,
             pendingRestart:
               snapshot.state.selected_revision !== (runningRevision ?? null),
-            ...(snapshot.restart && {
+            ...(restart && {
               restart: {
-                revision: snapshot.restart.revision,
-                state: snapshot.restart.state,
+                revision: restart.revision,
+                state: restart.state,
               },
+            }),
+            ...(snapshot.rollout?.candidate && {
+              requiresSignIn: !!handoff && signInReady !== true,
             }),
           });
           return;

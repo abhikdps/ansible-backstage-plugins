@@ -27,6 +27,11 @@ import {
 } from '../settings/store';
 import { setupPage, type SetupPageSettings } from './page';
 import { createSetupSessions } from './sessions';
+import { readRollout, rolloutEnabled } from '../settings/rolloutStore';
+import {
+  mountRolloutReadiness,
+  rolloutRestart,
+} from '../settings/rolloutStatus';
 import { setupForms } from './contributions';
 
 const cookieName = 'portal-setup-session';
@@ -85,11 +90,12 @@ export function createSetupPlugin(
       env.registerInit({
         deps: {
           config: coreServices.rootConfig,
+          lifecycle: coreServices.rootLifecycle,
           database: coreServices.database,
           httpRouter: coreServices.httpRouter,
           logger: coreServices.logger,
         },
-        async init({ config, database, httpRouter, logger }) {
+        async init({ config, database, httpRouter, lifecycle, logger }) {
           const enabled = portalSettingsEnabled(config);
           const key = enabled ? settingsKey() : undefined;
           if (enabled) await requireSettingsDatabaseFile(config);
@@ -98,6 +104,18 @@ export function createSetupPlugin(
             await migrateSettings(db);
           }
           const sessions = await createSetupSessions(db, setup.enrollment);
+          const deployed = enabled && rolloutEnabled(config);
+          if (deployed) {
+            let ready = false;
+            mountRolloutReadiness(
+              httpRouter,
+              { mode: 'setup', revision: null },
+              () => ready,
+            );
+            lifecycle.addStartupHook(async () => {
+              ready = true;
+            });
+          }
           const environment =
             config.getOptionalString('auth.environment') ?? 'development';
           const wizard = enabled ? setup.wizard : undefined;
@@ -111,7 +129,12 @@ export function createSetupPlugin(
           const legacyForm = forms.sections.find(
             form => form.id === profile?.legacyActionSection,
           );
-          const settings = { enabled, wizard, legacyForm };
+          const settings = {
+            enabled,
+            wizard,
+            legacyForm,
+            deploymentRollout: deployed,
+          };
           const expectedHost = new URL(setup.origin).host;
 
           function legacyDraft(
@@ -124,9 +147,13 @@ export function createSetupPlugin(
               );
             return profile.legacySetup(body, mode);
           }
-          const pendingMessage = wizard?.localDev
-            ? 'Settings saved. Restarting the local Portal…'
-            : 'Settings saved. Restart the backend to load the revision.';
+          const restartTarget = deployed
+            ? 'the Portal deployment'
+            : 'the local Portal';
+          const pendingMessage =
+            deployed || wizard?.localDev
+              ? `Settings saved. Restarting ${restartTarget}…`
+              : 'Settings saved. Restart the backend to load the revision.';
 
           const cookieOptions = {
             httpOnly: true,
@@ -169,13 +196,17 @@ export function createSetupPlugin(
 
           router.get('/setup/status', async (_request, response) => {
             const selection = enabled ? await readSelection(db) : undefined;
+            const restart = deployed
+              ? rolloutRestart(await readRollout(db))
+              : undefined;
             response.json({
               state:
                 selection?.mode === 'revision' ? 'pending-restart' : 'setup',
-              ...(wizard?.localDev &&
+              ...((wizard?.localDev || deployed) &&
                 selection?.selected_revision && {
                   revision: selection.selected_revision,
                 }),
+              ...(restart && { restart }),
             });
           });
           if (wizard) {
@@ -195,9 +226,10 @@ export function createSetupPlugin(
           router.get('/setup', async (request, response) => {
             const selection = enabled ? await readSelection(db) : undefined;
             const pendingRestart = selection?.mode === 'revision';
-            const message = wizard?.localDev
-              ? pendingMessage
-              : 'A revision is saved. Restart the backend to load it.';
+            const message =
+              wizard?.localDev || deployed
+                ? pendingMessage
+                : 'A revision is saved. Restart the backend to load it.';
             const session = getSession(request);
             reply(
               request,
@@ -212,9 +244,10 @@ export function createSetupPlugin(
               {
                 ...settings,
                 pendingRestart,
-                revision: wizard?.localDev
-                  ? (selection?.selected_revision ?? undefined)
-                  : undefined,
+                revision:
+                  wizard?.localDev || deployed
+                    ? (selection?.selected_revision ?? undefined)
+                    : undefined,
               },
             );
           });
@@ -283,6 +316,7 @@ export function createSetupPlugin(
                   sections: forms.sections,
                   appUrl: wizard.appUrl,
                   localDev: wizard.localDev,
+                  ...(deployed && { deploymentRollout: true }),
                 });
               },
             );
@@ -385,6 +419,7 @@ export function createSetupPlugin(
                         environment,
                         document,
                         key,
+                        deployed,
                       ),
                   );
                   if (!revision) {

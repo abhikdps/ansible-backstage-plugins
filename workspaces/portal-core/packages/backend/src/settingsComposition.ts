@@ -8,12 +8,14 @@ import { automationContentSettingsOwner } from '@ansible/plugin-automation-conte
 import { contentDevelopmentSettingsOwner } from '@ansible/plugin-scaffolder-backend-module-content-development/setupSettings';
 import type { PortalSettingsRegistration } from '@ansible/portal-plugin-node';
 
+export const settingsOwnerCatalog = {
+  aap: aapSettingsOwner,
+  'content-management': contentManagementSettingsOwner,
+  'automation-content': automationContentSettingsOwner,
+  'content-development': contentDevelopmentSettingsOwner,
+};
+
 export const portalSettingsRegistration: PortalSettingsRegistration = {
   profile: aapSetupProfile,
-  owners: [
-    aapSettingsOwner,
-    contentManagementSettingsOwner,
-    automationContentSettingsOwner,
-    contentDevelopmentSettingsOwner,
-  ],
+  owners: Object.values(settingsOwnerCatalog),
 };

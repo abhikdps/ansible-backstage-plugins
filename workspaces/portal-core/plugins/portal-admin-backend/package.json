@@ -14,6 +14,7 @@
     ".": "./src/index.ts",
     "./recovery": "./src/settings/recover.ts",
     "./projection": "./src/settings/project.ts",
+    "./rollout": "./src/settings/rollout.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -33,7 +34,8 @@
   },
   "bin": {
     "portal-settings": "bin/portal-settings.cjs",
-    "portal-settings-project": "bin/portal-settings-project.cjs"
+    "portal-settings-project": "bin/portal-settings-project.cjs",
+    "portal-settings-rollout": "bin/portal-settings-rollout.cjs"
   },
   "scripts": {
     "export-dynamic": "yarn run -T rhdh-cli plugin export --embed-package @ansible/portal-plugin-node --embed-package @ansible/portal-extension-common",

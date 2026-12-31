@@ -112,19 +112,61 @@ operator-file baseline. `reopen-setup` is for a failed initial candidate with no
 verified revision or complete file baseline. It requires explicit fresh-install
 intent and a new enrollment credential. Restart the Portal after recovery.
 
-## Activate on stock RHDH in Phase 9
+## Activate on stock RHDH
 
-The deployment projection entry point needs the same trusted contributor catalog
-as the installed setup plugin. Phase 9 qualifies how to package and supply that
-catalog to the unmodified host.
+Install Portal Admin and the Portal sign-in and settings frontend artifacts as
+dynamic plugins. For fresh setup, put `sign-in-page:app/rhaap: true` before
+`sign-in-page:app: false` in `app.extensions` and enable the AAP auth lifecycle.
+Build a catalog from the same source revision as the enabled
+owner artifacts. Include the configured profile's owners when staging a fresh
+deployment. For example:
 
-Mount the generated config as an app config input before explicit operator
-overrides. Enable the configured AAP backend and OAuth plugins and restart
-through deployment tooling. Portal Admin checks the projected revision
-and reports the running revision from `/api/portal-admin/setup/status`.
-An AAP administrator can then complete handoff using the existing AAP
-sign-in extension. Give that identity the Portal Settings read and update
-permissions through the deployment's RBAC policy.
+```sh
+yarn workspace backend settings:catalog \
+  --output /absolute/path/portal-settings-catalog.cjs \
+  --owner aap --owner content-management --owner automation-content
+```
 
-A deployment with complete operator-provided AAP and OAuth configuration
-skips initial setup and retains its configured sign-in.
+Mount the catalog read-only under the application directory so Node can resolve
+the host's Backstage dependencies. Set
+`PORTAL_SETTINGS_CATALOG` to its absolute path for both RHDH and the rollout
+worker. Keep the catalog in the worker's Node module lookup path as well. Use the
+same operator configuration inputs, PostgreSQL database scope,
+and stable `BACKEND_SECRET` for both. For fresh setup, provide an owner-readable
+private enrollment file and defer the AAP-dependent backend plugins until the
+configured profile starts. For an upgrade, supply the current file-based AAP
+connection and OAuth settings and leave the deployment's authentication in place.
+
+Set `ansible.portal.settings.enabled` and
+`ansible.portal.settings.rollout.enabled` to `true` to opt into deployment-owned
+activation. Run `portal-settings-rollout reconcile` from the deployment's single
+scheduled worker with the same operator `--config` inputs as RHDH. Set:
+
+- `PORTAL_ROLLOUT_DIRECTORY` to an absolute, private directory owned by the worker.
+- `PORTAL_ROLLOUT_ADAPTER` to an absolute path to the deployment-owned executable.
+- `PORTAL_ROLLOUT_READINESS_URL` to the HTTPS origin of the target Portal when it
+  differs from `backend.baseUrl`.
+
+The worker calls the adapter with three arguments, `mode`, `revision`, and
+`projected-file-path`. In `revision` mode, mount that private file as a separate
+startup config input before operator overrides and start the configured plugin
+profile. In `file` mode, start the existing configured profile with its operator
+files. In `setup` mode, start the enrollment profile. The revision and path
+arguments are empty in `file` and `setup` modes. Use a new enrollment credential
+after recovering a failed initial setup.
+
+On OpenShift, the adapter supplies the revision file through a versioned Secret
+and applies the deployment's normal Operator, Helm, or GitOps rollout. On RHEL,
+the adapter stages the file and restarts the managed service. The adapter must
+be idempotent, cover only the target deployment, and switch one serving OAuth
+generation at a time. Keep the previous deployment inputs available. An
+interrupted worker can resume the recorded request. The worker verifies both host
+readiness and the exact Portal revision. `portal-settings-rollout status`
+reports the deployment state even if RHDH is down. `portal-settings-rollout
+rollback` restores the recorded prior runtime, including after a candidate
+started successfully but an administrator could not complete OAuth handoff.
+
+An AAP administrator completes handoff through the existing sign-in extension.
+Give that identity the Portal Settings read and update permissions through the
+deployment's RBAC policy. While that handoff is pending, further saves wait so
+the previous deployment remains available for recovery.

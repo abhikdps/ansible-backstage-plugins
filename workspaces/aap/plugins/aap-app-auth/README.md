@@ -59,10 +59,12 @@ selecting this page, so there is only one sign-in component:
 ```yaml
 app:
   extensions:
-    - sign-in-page:app: false
     - sign-in-page:app/rhaap: true
+    - sign-in-page:app: false
 ```
 
+Keep the enabled AAP extension first. The Backstage bootstrap in stock RHDH
+2.1.1 checks the first sign-in attachment when deciding whether to sign in.
 Use the actual ID of the host sign-in page if it differs from the built-in ID.
 
 ### Portal authentication handoff
@@ -73,7 +75,8 @@ above and enable `ansible.portal.authLifecycle.enabled` in the deployment
 configuration. Enable the existing AAP profile logout contribution if the host
 uses the Portal profile menu. This setup uses the installed extensions and does
 not require changes to the RHDH application source. The enrolled AAP sign-in
-uses the OAuth popup to finish the handoff in the same browser session.
+can use the same browser tab for the OAuth handoff when
+`ansible.portal.authLifecycle.sameTab` is enabled.
 
 For AAP sign-in errors displayed by the sign-in page, the Portal shows a short
 retry message instead of exposing OAuth implementation details such as cookie or

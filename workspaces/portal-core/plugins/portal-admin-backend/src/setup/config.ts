@@ -40,8 +40,22 @@ export function checkLocalSettingsDatabase(config: Config) {
   return join(directory, filename);
 }
 
+function settingsDatabaseFile(config: Config) {
+  const database = config.getConfig('backend.database');
+  const client =
+    database.getOptionalString(`plugin.${SETUP_PLUGIN_ID}.client`) ??
+    database.getString('client');
+  if (
+    client === 'pg' &&
+    !config.getOptionalBoolean('ansible.portal.onboarding.localDev')
+  )
+    return undefined;
+  return checkLocalSettingsDatabase(config);
+}
+
 export async function requireSettingsDatabaseFile(config: Config) {
-  const path = checkLocalSettingsDatabase(config);
+  const path = settingsDatabaseFile(config);
+  if (!path) return;
   const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') {
       throw new Error(
@@ -97,7 +111,7 @@ export async function readLocalSetup(
     );
   }
 
-  checkLocalSettingsDatabase(config);
+  settingsDatabaseFile(config);
 
   const path = settings.getString('credentialFile');
   if (!isAbsolute(path)) {
