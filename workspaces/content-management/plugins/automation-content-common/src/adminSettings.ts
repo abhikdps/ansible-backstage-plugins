@@ -5,6 +5,8 @@ import type {
 } from '@ansible/portal-extension-common';
 import { setupScheduleFields } from '@ansible/portal-extension-common';
 
+export const liveOciManualRefreshPath =
+  '/internal/live-settings/oci-manual-refresh';
 export const ociManualRefreshPath = 'automationContent.manualSync.enabled';
 export const ociManualRefreshDefault = true;
 

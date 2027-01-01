@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import useAsync from 'react-use/lib/useAsync';
+import { useEffect, useRef, useState } from 'react';
+import { useRegistryStatus } from '../../useRegistryStatus';
 import {
   toastApiRef,
   useApi,
@@ -39,10 +39,7 @@ export function SyncRegistriesDialog(): JSX.Element | null {
   const syncPermission = useContentPermission(contentSyncPermission);
   const permitted =
     viewPermission === 'allowed' && syncPermission === 'allowed';
-  const status = useAsync(
-    () => (permitted ? api.getRegistryStatus() : Promise.resolve(undefined)),
-    [api, permitted],
-  );
+  const status = useRegistryStatus(permitted);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
@@ -50,7 +47,11 @@ export function SyncRegistriesDialog(): JSX.Element | null {
   const inFlight = useRef(false);
   const failureToast = useRef<ReturnType<typeof toastApi.post>>();
 
-  if (!permitted || status.value?.manualSyncEnabled !== true) return null;
+  const enabled = permitted && status.value?.manualSyncEnabled === true;
+  useEffect(() => {
+    if (!enabled) setOpen(false);
+  }, [enabled]);
+  if (!enabled || !status.value) return null;
   const names = status.value.items.map(registry => registry.name);
 
   async function syncSelected(): Promise<void> {

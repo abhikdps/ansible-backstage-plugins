@@ -523,10 +523,20 @@ Verify migration, added and narrowed sources, failed scans, removal during an in
 
 Local Chrome verification used two OCI fixture registries. A startup revision seeded both live stores and preserved the first registry's catalog provider identity. Adding the second registry through BUI populated the catalog and inventory without restarting. Narrowing its repository selection removed excluded entries from both views, and a failed refresh retained the last successful inventory. Removing the first registry while an inventory refresh was in flight removed its entries from both stores. The stale refresh could not publish, and the second registry remained available. Manual refresh completed for an active registry, rejected an unauthenticated request, returned `409` for a competing refresh and returned `404` after removal. A later restart preserved the live policy and the removals.
 
-### Remaining live settings candidates
+### Live feedback, Automation Hub shortcut and OCI manual refresh
 
-- **Feedback and Automation Hub shortcut.** Both are frontend presentation settings. The AAP frontend can consume a runtime settings read so it can update without a backend restart. Keep the existing deployment locks and shortcut URL checks.
-- **OCI manual refresh.** The Automation Content backend can read a runtime boolean at each refresh request. Keep the permission and audit checks. Scheduled and drift-driven sync are separate capabilities.
+Keep the three contributions admin-only. Reuse the SDK live settings binding and optimistic save contract. AAP and Automation Content each keep versioned settings in their own persistent database scope. Seed delegated values once from the effective startup settings. Honor explicit operator configuration, including `false`, and preserve clear-to-default behavior. Apply each saved value as soon as its owner commits it. Startup revisions, restart requests and startup rollback remain separate from these owner versions.
+
+The AAP backend serves an authenticated read containing the feedback flag and the effective Automation Hub shortcut. Save only the approved shortcut ID and resolve its HTTPS URL against deployment configuration. The Ansible frontend refreshes the presentation values when opening the page, on focus and while visible. Disabling feedback hides its button and closes an open dialog. Clearing the shortcut restores its Red Hat destination. Keep the template access route conditional on its existing policy.
+
+The Automation Content backend checks the effective manual refresh flag when authorizing each manual request. Keep refresh permissions and auditing. The registry status endpoint reports the same flag so open inventory views can update. Disabling blocks new manual requests. Accepted refreshes, scheduled sync and drift detection continue. The local launcher provisions the AAP and Automation Content databases when their SQLite configuration is in memory. Stock RHDH uses its existing PostgreSQL database scopes.
+
+Verify that the current saved settings migrate, UI changes reach an open tab, unauthorized writes and direct refresh requests are rejected, and an operator-owned setting cannot be overridden. Confirm the backend PID, startup revision and rollout request stay the same during live edits, and verify the owner values survive a later restart.
+
+Local Chrome verification used the bundled Portal with AAP and OCI fixtures. An open Ansible tab showed and hid Feedback, closed an open feedback dialog on disable, and picked up a changed Automation Hub link. The inventory hid its refresh controls when manual refresh was disabled, and direct refresh requests returned `503` while disabled. All three saves kept the same backend process, startup selection and restart request. A later restart loaded the stored owner values. Clearing the Automation Hub selection through the configuration API restored the Red Hat default in the open tab. Explicit deployment booleans overrode the stored values and locked the editors. Backend tests covered migration, stale concurrent writes, and enforcement across all four manual refresh routes.
+
+### Remaining candidates after this slice
+
 - **Content Development.** The approved Dev Spaces selection and the publishing OAuth UX toggle can be live when the owning consumers resolve them at use time. The Creator Service endpoint and credentials stay deployment-owned.
 - **AAP identity and job-template sync.** Live controls require a separate provider lifecycle and permission review, particularly when changing organization membership or template visibility. AAP connection, OAuth and TLS continue to use startup activation.
 

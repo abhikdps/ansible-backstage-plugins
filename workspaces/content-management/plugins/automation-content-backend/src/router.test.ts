@@ -86,11 +86,13 @@ async function appWith(
       fail: async () => {},
     }),
   },
+  readManualSyncEnabled?: () => Promise<boolean>,
 ) {
   const app = express();
   app.use(
     await createRouter({
       manualSyncEnabled: true,
+      readManualSyncEnabled,
       auditor: audit,
       db: db ?? stubDB(),
       logger,
@@ -941,6 +943,40 @@ describe('diagnostics are summarised on the registry listing', () => {
     expect(res.body.status).toBe('conflict');
     expect(res.body.taskId).toBe(STORE_REFRESH_TASK_ID);
   });
+});
+
+it('gates every manual refresh route using the live owner value', async () => {
+  let enabled = true;
+  const triggerTask = jest.fn();
+  const app = await appWith(
+    undefined,
+    stubScheduler({ triggerTask }),
+    undefined,
+    undefined,
+    async () => enabled,
+  );
+  await request(app).post('/sync').expect(202);
+  expect(
+    (await request(app).get('/registries').expect(200)).body.manualSyncEnabled,
+  ).toBe(true);
+
+  enabled = false;
+  for (const path of [
+    '/sync',
+    '/registries/hub/sync',
+    '/registries/hub/poll',
+    '/execution-environment-repositories/sync',
+  ]) {
+    const denied = await request(app)
+      .post(path)
+      .send({ registry: 'hub', repository: 'ee' })
+      .expect(503);
+    expect(denied.body.code).toBe('MANUAL_SYNC_DISABLED');
+  }
+  expect(
+    (await request(app).get('/registries').expect(200)).body.manualSyncEnabled,
+  ).toBe(false);
+  expect(triggerTask).toHaveBeenCalledTimes(1);
 });
 
 describe('manual refresh audit outcomes', () => {

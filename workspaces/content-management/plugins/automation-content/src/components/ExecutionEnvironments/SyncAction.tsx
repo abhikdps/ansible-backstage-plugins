@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import useAsync from 'react-use/lib/useAsync';
+import { useRegistryStatus } from '../../useRegistryStatus';
 import {
   toastApiRef,
   useApi,
@@ -62,6 +62,11 @@ export function useEESync({
         setResult({ message: t('sync.scheduled'), reload: true });
       }
     } catch (error) {
+      if (
+        error instanceof ContentApiError &&
+        error.code === 'MANUAL_SYNC_DISABLED'
+      )
+        onReload();
       const key = syncFailureMessage(error);
       setResult({
         message: t(key),
@@ -120,21 +125,16 @@ export function SyncAction(
   props: Readonly<SyncActionProps>,
 ): JSX.Element | null {
   const { t } = useTranslationRef(eeTranslationRef);
-  const api = useApi(automationContentApiRef);
   const permitted = useContentPermission(contentSyncPermission) === 'allowed';
   const { manualSyncEnabled } = props;
-  const capability = useAsync(
-    async () =>
-      permitted &&
-      manualSyncEnabled === undefined &&
-      (await api.getRegistryStatus()).manualSyncEnabled === true,
-    [api, manualSyncEnabled, permitted],
+  const capability = useRegistryStatus(
+    permitted && manualSyncEnabled === undefined,
   );
   const sync = useEESync({
     ...props,
     enabled:
       permitted &&
-      (manualSyncEnabled ?? (!capability.loading && capability.value === true)),
+      (manualSyncEnabled ?? capability.value?.manualSyncEnabled === true),
   });
   if (!sync.enabled) return null;
   return (

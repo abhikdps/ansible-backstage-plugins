@@ -9,7 +9,6 @@ import type { Config } from '@backstage/config';
 import { ConflictError, InputError } from '@backstage/errors';
 import express from 'express';
 import {
-  createLiveSettingsRouter,
   createLiveStore,
   liveSyncSnapshot,
   readLiveOperatorConfig,
@@ -24,7 +23,11 @@ import {
   liveOciPath,
 } from '@ansible/backstage-plugin-catalog-backend-module-content/ociSettings';
 import { readRegistryConfigs } from '@ansible/plugin-catalog-backend-module-automation-content';
-import { InvalidSetupSettings, type Values } from '@ansible/portal-plugin-node';
+import {
+  createLiveSettingsRouter,
+  InvalidSetupSettings,
+  type Values,
+} from '@ansible/portal-plugin-node';
 import { ociDiscoverySetupSettings } from '@ansible/automation-content-common/setupSettings';
 import { matchesSetupSchema } from '@ansible/portal-plugin-node';
 import {

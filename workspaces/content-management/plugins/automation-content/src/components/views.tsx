@@ -1,3 +1,4 @@
+import { useRegistryStatus } from '../useRegistryStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useAsync from 'react-use/lib/useAsync';
 import useAsyncFn from 'react-use/lib/useAsyncFn';
@@ -279,8 +280,12 @@ export const OverviewView = ({
     () => api.listExecutionEnvironments(),
     [api, reloadKey],
   );
-  const registries = useAsync(() => api.getRegistryStatus(), [api, reloadKey]);
-  const reload = useCallback(() => setReloadKey(k => k + 1), []);
+  const registries = useRegistryStatus();
+  const refreshRegistries = registries.retry;
+  const reload = useCallback(() => {
+    setReloadKey(k => k + 1);
+    refreshRegistries();
+  }, [refreshRegistries]);
 
   const columns: TableColumn<ExecutionEnvironment>[] = [
     {

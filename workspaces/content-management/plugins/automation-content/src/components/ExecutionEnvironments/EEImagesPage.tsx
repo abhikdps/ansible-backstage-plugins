@@ -1,3 +1,4 @@
+import { useRegistryStatus } from '../../useRegistryStatus';
 import { useEffect, useMemo, useState } from 'react';
 import useAsyncRetry from 'react-use/lib/useAsyncRetry';
 import useDebounce from 'react-use/lib/useDebounce';
@@ -165,7 +166,7 @@ function EEInventory(): JSX.Element {
     [search],
   );
 
-  const registries = useAsyncRetry(() => api.getRegistryStatus(), [api]);
+  const registries = useRegistryStatus();
   const result = useAsyncRetry(
     () =>
       api.queryEERepositories({

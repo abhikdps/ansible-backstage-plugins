@@ -19,3 +19,10 @@ export {
   validAapConnection,
 } from './adminSettings';
 export type { AapConnectionValues, AapSetupConnection } from './adminSettings';
+
+export {
+  aapPresentationSettingsPath,
+  aapLiveFeedbackPath,
+  aapLiveAutomationHubPath,
+} from './adminSettings';
+export type { AapPresentationSettings } from './adminSettings';

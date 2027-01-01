@@ -3,6 +3,7 @@ import { ConfigReader, type Config } from '@backstage/config';
 import type { ConfigSourceData } from '@backstage/config-loader';
 import type { AdminSettingsState } from '@ansible/portal-extension-common';
 import {
+  hasConfigDeclaration,
   InvalidSetupSettings,
   operatorLock,
   parsePublicHttpsUrl,
@@ -32,17 +33,6 @@ function isPublicSetting(
         declaration.type === 'https-url' &&
         Boolean(parsePublicHttpsUrl(value)),
   );
-}
-
-function hasDeclaration(data: unknown, path: string) {
-  let value = data;
-  for (const segment of path.split('.')) {
-    if (value === null) return true;
-    if (typeof value !== 'object' || !value || !Object.hasOwn(value, segment))
-      return false;
-    value = (value as Values)[segment];
-  }
-  return value !== undefined;
 }
 
 function writeConfigValue(data: Values, path: string, value: unknown) {
@@ -92,7 +82,7 @@ export function settingsOwners(
   const operator = ConfigReader.fromConfigs(sources);
   function field(paths: string[]): AdminSettingsState['fields'][string] {
     const declarations = sources.filter(source =>
-      paths.some(path => hasDeclaration(source.data, path)),
+      paths.some(path => hasConfigDeclaration(source.data, path)),
     );
     if (declarations.some(source => source.context === 'env'))
       return { source: 'environment', locked: true };

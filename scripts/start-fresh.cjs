@@ -215,7 +215,7 @@ function profileConfigs(profile) {
   ];
 }
 
-async function provisionLiveSyncCatalog(profile) {
+async function provisionLiveSettingsStorage(profile) {
   const files = profileConfigs(profile);
   const effective = await ConfigSources.toConfig(
     ConfigSources.merge(
@@ -223,7 +223,7 @@ async function provisionLiveSyncCatalog(profile) {
     ),
   );
   effective.close();
-  // The bundled sync contributors use live apply with a persistent catalog.
+  // The bundled runtime settings owners use app-scoped persistent databases.
   if (effective.getOptionalBoolean('ansible.portal.settings.enabled') !== true)
     return;
 
@@ -235,7 +235,7 @@ async function provisionLiveSyncCatalog(profile) {
   const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
   const databases = (config.backend.database.plugin ??= {});
   let changed = false;
-  for (const plugin of ['catalog', 'automation-content']) {
+  for (const plugin of ['catalog', 'automation-content', 'aap']) {
     const client =
       database.getOptionalString(`plugin.${plugin}.client`) ?? baseClient;
     if (!['better-sqlite3', 'sqlite3'].includes(client)) continue;
@@ -554,7 +554,7 @@ async function main() {
       );
   console.log(`Local profile: ${profile.directory}`);
   try {
-    await provisionLiveSyncCatalog(profile);
+    await provisionLiveSettingsStorage(profile);
     const backendRequire = createRequire(
       path.join(repo, 'workspaces/portal-core/packages/backend/package.json'),
     );
@@ -587,4 +587,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { provisionLiveSyncCatalog };
+module.exports = { provisionLiveSettingsStorage };

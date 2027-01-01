@@ -48,6 +48,7 @@ export interface RouterOptions {
   permissions: PermissionsService;
   auditor?: AuditorService;
   manualSyncEnabled?: boolean;
+  readManualSyncEnabled?: () => Promise<boolean>;
   queueRefresh?: (registry?: string) => Promise<void>;
   db: ContentStore;
   scheduler: SchedulerService;
@@ -336,6 +337,7 @@ function buildRouter(options: RouterOptions): express.Router {
     scheduler,
     auditor,
     manualSyncEnabled = false,
+    readManualSyncEnabled,
     queueRefresh,
   } = options;
   const router = Router();
@@ -411,6 +413,16 @@ function buildRouter(options: RouterOptions): express.Router {
     }
   }
 
+  async function manualRefreshAvailable() {
+    if (!readManualSyncEnabled) return manualSyncEnabled;
+    try {
+      return await readManualSyncEnabled();
+    } catch {
+      logger.warn('Manual refresh settings are unavailable');
+      return false;
+    }
+  }
+
   async function requireContentSync(
     req: unknown,
     res: RouteResponse,
@@ -422,10 +434,11 @@ function buildRouter(options: RouterOptions): express.Router {
       respondToDenial(res, decision);
       return;
     }
-    if (!manualSyncEnabled || !auditor) {
+    const enabled = await manualRefreshAvailable();
+    if (!enabled || !auditor) {
       res.status(503).json({
-        code: manualSyncEnabled ? 'AUDIT_UNAVAILABLE' : 'MANUAL_SYNC_DISABLED',
-        error: manualSyncEnabled
+        code: enabled ? 'AUDIT_UNAVAILABLE' : 'MANUAL_SYNC_DISABLED',
+        error: enabled
           ? messages.auditUnavailable
           : messages.manualSyncDisabled,
       });
@@ -585,8 +598,9 @@ function buildRouter(options: RouterOptions): express.Router {
     )
       return;
 
+    res.set('Cache-Control', 'no-store');
     res.json({
-      manualSyncEnabled,
+      manualSyncEnabled: await manualRefreshAvailable(),
       items: db.listRegistries().map(state => {
         const reconcile = db.reconcileStateFor(state.connection.name);
         return {

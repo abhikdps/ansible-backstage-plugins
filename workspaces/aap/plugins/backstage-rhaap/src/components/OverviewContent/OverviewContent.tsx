@@ -18,7 +18,9 @@ import { Grid } from '@material-ui/core';
 import { QuickAccessCard } from './QuickAccessCard';
 import { Favourites } from './Favourites';
 
-export const EntityOverviewContent = () => {
+export const EntityOverviewContent = ({
+  automationHubUrl,
+}: { automationHubUrl?: string | null } = {}) => {
   return (
     <Grid
       container
@@ -27,7 +29,7 @@ export const EntityOverviewContent = () => {
       data-testid="overview-content"
     >
       <Grid item xs={9} data-testid="quick-access-card">
-        <QuickAccessCard />
+        <QuickAccessCard automationHubUrl={automationHubUrl} />
       </Grid>
       <Grid item xs={3} data-testid="starred-entities">
         <Favourites />

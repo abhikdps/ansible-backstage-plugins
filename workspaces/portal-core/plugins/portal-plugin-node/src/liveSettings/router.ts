@@ -1,8 +1,8 @@
 import type { HttpAuthService } from '@backstage/backend-plugin-api';
 import { ConflictError, InputError } from '@backstage/errors';
 import express, { type Router } from 'express';
-import { InvalidSetupSettings } from '@ansible/portal-plugin-node';
-import type { LiveSettingsSnapshot, Values } from '@ansible/portal-plugin-node';
+import { InvalidSetupSettings } from '../setupSettings';
+import type { LiveSettingsSnapshot, Values } from '../setupSettings';
 
 export function createLiveSettingsRouter(
   path: string,

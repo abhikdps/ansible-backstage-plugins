@@ -1,5 +1,4 @@
-import { ConfigReader, type Config } from '@backstage/config';
-import { ConfigSources } from '@backstage/config-loader';
+import type { Config } from '@backstage/config';
 import type { SchedulerServiceTaskScheduleDefinition } from '@backstage/backend-plugin-api';
 import {
   durationToMilliseconds,
@@ -13,22 +12,7 @@ import {
 import type { Patch } from '@ansible/portal-plugin-node';
 import type { LiveSchedule } from './store';
 
-export async function readLiveOperatorConfig() {
-  const stream = ConfigSources.default({ watch: false }).readConfigData();
-  try {
-    const { value } = await stream.next();
-    return ConfigReader.fromConfigs(
-      (value?.configs ?? []).filter(
-        source =>
-          !new ConfigReader(source.data).has(
-            'ansible.portal.settings.projectedRevision',
-          ),
-      ),
-    );
-  } finally {
-    await stream.return();
-  }
-}
+export { readLiveOperatorConfig } from '@ansible/portal-plugin-node';
 
 export function toLiveSchedule(
   label: string,

@@ -17,7 +17,7 @@ import { contentCatalogRegistration } from './contentCatalogRegistration';
 import { createRouter, getContentSyncStatus } from './router';
 import { livePahEnabled, livePahPath } from './pah/config';
 import { createLivePah } from './pah/liveService';
-import { createLiveSettingsRouter } from './liveSync/router';
+import { createLiveSettingsRouter } from '@ansible/portal-plugin-node';
 import { ensureLiveSyncMode } from './liveSync/store';
 import { liveGitEnabled, liveGitPath } from './git/config';
 import { createLiveGit } from './git/liveGit';

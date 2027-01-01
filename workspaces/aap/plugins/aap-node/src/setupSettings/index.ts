@@ -1,14 +1,17 @@
+import { AAP_BACKEND_PLUGIN_ID } from '@ansible/aap-common/constants';
 import { createHash } from 'node:crypto';
 import type { Config } from '@backstage/config';
 import {
   aapConnectionPaths,
   aapFeedbackPath,
+  aapLiveFeedbackPath,
   aapFeedbackSettings,
   aapSetupSettings,
   aapTlsPaths,
   type AapSetupConnection,
 } from '@ansible/aap-common';
 import {
+  bindLiveSettings,
   booleanStartupSetting,
   InvalidSetupSettings,
   operatorLock,
@@ -274,7 +277,10 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
       identitySync.admin,
       templateSync.admin,
       automationHub.admin,
-      feedback.admin,
+      bindLiveSettings(config, feedback.admin, {
+        pluginId: AAP_BACKEND_PLUGIN_ID,
+        path: aapLiveFeedbackPath,
+      }),
     ],
     sections: [
       {
@@ -404,3 +410,5 @@ export const aapSettingsOwner: SettingsOwnerFactory = ({
     ],
   };
 };
+
+export { automationHubPolicy } from './automationHub';

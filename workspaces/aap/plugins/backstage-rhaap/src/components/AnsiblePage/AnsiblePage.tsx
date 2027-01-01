@@ -19,8 +19,7 @@ import { Header, Page, HeaderTabs, Content } from '@backstage/core-components';
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router';
 import { Fab, Typography, makeStyles } from '@material-ui/core';
 import Comment from '@material-ui/icons/Comment';
-import { useApi, configApiRef } from '@backstage/core-plugin-api';
-import { aapFeedbackPath } from '@ansible/aap-common';
+import { usePresentationSettings } from './usePresentationSettings';
 
 import { EntityOverviewContent } from '../OverviewContent';
 import { EntityCatalogContent } from '../CatalogContent';
@@ -72,18 +71,35 @@ const tabs = [
   { id: 3, label: 'Learn', nav: 'learn' },
 ];
 
-export const AnsiblePage = () => {
+function FeedbackAction() {
   const classes = feedbackStyles();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Fab
+        variant="extended"
+        size="small"
+        color="primary"
+        className={classes.feedback_btn}
+        onClick={() => setOpen(true)}
+        disableRipple
+      >
+        <Comment />
+        &nbsp;
+        <Typography component="span" className={classes.mb_2}>
+          Feedback
+        </Typography>
+      </Fab>
+      {open && <RatingsFeedbackModal handleClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+export const AnsiblePage = () => {
   const navigate = useNavigate();
   const param = useParams();
   const section = param['*'];
-  const config = useApi(configApiRef);
-
-  const [open, setOpen] = useState(false);
-  const handleOpen = () => setOpen(true);
-  const handleClose = () => setOpen(false);
-
-  const feedbackEnabled = config.getOptionalBoolean(aapFeedbackPath) ?? false;
+  const { feedbackEnabled, automationHubUrl } = usePresentationSettings();
 
   const selectedTabIndex = tabs.findIndex(item => item.nav === section);
   const [selectedTab, setSelectedTab] = useState<any>(0);
@@ -116,31 +132,18 @@ export const AnsiblePage = () => {
       <Content>
         <Routes>
           <Route path="/">
-            <Route path="overview" element={<EntityOverviewContent />} />
+            <Route
+              path="overview"
+              element={
+                <EntityOverviewContent automationHubUrl={automationHubUrl} />
+              }
+            />
             <Route path="myitems" element={<EntityCatalogContent />} />
             <Route path="create" element={<EntityCreateContent />} />
             <Route path="learn" element={<EntityLearnContent />} />
           </Route>
         </Routes>
-        {feedbackEnabled && (
-          <>
-            <Fab
-              variant="extended"
-              size="small"
-              color="primary"
-              className={classes.feedback_btn}
-              onClick={handleOpen}
-              disableRipple
-            >
-              <Comment />
-              &nbsp;
-              <Typography component="span" className={classes.mb_2}>
-                Feedback
-              </Typography>
-            </Fab>
-            {open && <RatingsFeedbackModal handleClose={handleClose} />}
-          </>
-        )}
+        {feedbackEnabled && <FeedbackAction />}
       </Content>
     </Page>
   );

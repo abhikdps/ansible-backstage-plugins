@@ -81,6 +81,7 @@ export function createLiveChanges({
     snapshot: LiveSettingsSnapshot,
     patch: Values,
     expected?: unknown,
+    clear?: readonly string[],
   ) {
     const revision = snapshot.live.desiredVersion;
     if (expected !== undefined && expected !== revision)
@@ -88,9 +89,10 @@ export function createLiveChanges({
         'Live settings changed. Reload before saving.',
       );
     const document = binding.live!.readDocument(snapshot.values);
-    const candidate = Object.keys(patch).length
-      ? owners.updateAdmin(binding, document, patch)
-      : document;
+    let candidate = document;
+    if (clear?.length) candidate = owners.clearAdmin(binding, document, clear);
+    else if (Object.keys(patch).length)
+      candidate = owners.updateAdmin(binding, document, patch);
     const values = binding.live!.writeDocument(candidate);
     const changed = !isDeepStrictEqual(
       binding.live!.writeDocument(document),

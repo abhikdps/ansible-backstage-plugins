@@ -354,7 +354,7 @@ export function mountConfiguration(options: {
           throw new InvalidSetupSettings(
             'Apply each live settings section separately from other sections.',
           );
-        if (action === 'clear' || Object.keys(secrets).length)
+        if (Object.keys(secrets).length)
           throw new InvalidSetupSettings(
             'This live section accepts portable settings only.',
           );
@@ -362,7 +362,9 @@ export function mountConfiguration(options: {
         const contract = runtimeBinding.headless!;
         if ((input.versions[id] ?? 1) !== (contract.version ?? 1))
           throw new InvalidSetupSettings('Unsupported owner settings version.');
-        const patch = record(input.sections[id]);
+        const clear =
+          action === 'clear' ? strings(input.sections[id]) : undefined;
+        const patch = clear === undefined ? record(input.sections[id]) : {};
         keysOnly(patch, [...contract.fields]);
         if (action !== 'plan' && typeof body.expectedRevision !== 'string')
           throw new SettingsConflict(
@@ -387,6 +389,7 @@ export function mountConfiguration(options: {
           snapshot,
           effective,
           body.expectedRevision,
+          clear,
         );
         if (action === 'plan') {
           const after = portable(

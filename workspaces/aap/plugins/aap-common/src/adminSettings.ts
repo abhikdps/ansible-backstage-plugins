@@ -40,6 +40,16 @@ export const aapConnectionSettings: SettingsContribution = {
 };
 
 export const automationHubShortcutPath = 'ansible.automationHub.baseUrl';
+export const aapPresentationSettingsPath = '/presentation-settings';
+export const aapLiveFeedbackPath = '/internal/live-settings/feedback';
+export const aapLiveAutomationHubPath =
+  '/internal/live-settings/automation-hub';
+
+export type AapPresentationSettings = {
+  feedbackEnabled: boolean;
+  automationHubUrl: string | null;
+};
+
 export const aapFeedbackPath = 'ansible.feedback.enabled';
 
 export const aapAutomationHubSettings = {

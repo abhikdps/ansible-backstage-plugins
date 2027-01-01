@@ -10,14 +10,23 @@ import {
 } from '@ansible/plugin-catalog-backend-module-automation-content';
 import { automationContentPermissions } from '@ansible/automation-content-common/permissions';
 import {
+  liveOciManualRefreshPath,
   ociManualRefreshDefault,
   ociManualRefreshPath,
+  ociManualRefreshSettings,
 } from '@ansible/automation-content-common/adminSettings';
 import { ContentStore, type TagChange } from './ContentStore';
 import { auditResource, auditTagChanges, startRefreshAudit } from './audit';
 import { createRouter, registryRefreshTaskId } from './router';
 import { registerAll } from './taskRegistration';
 import { createLiveRegistries } from './liveRegistries';
+import {
+  booleanLiveValues,
+  createLiveSettingsRouter,
+  createLiveSettingsStore,
+  readLiveOperatorSettings,
+  supportsPersistentLiveSettings,
+} from '@ansible/portal-plugin-node';
 import { ensureLiveSyncMode } from '@ansible/backstage-plugin-catalog-backend-module-content/liveSync';
 import { liveOciEnabled } from '@ansible/backstage-plugin-catalog-backend-module-content/ociSettings';
 import express from 'express';
@@ -162,6 +171,42 @@ export const automationContentPlugin = createBackendPlugin({
             })
           : undefined;
 
+        let readManualSyncEnabled: (() => Promise<boolean>) | undefined;
+        if (supportsPersistentLiveSettings(config, pluginMetadata.getId())) {
+          const operator = await readLiveOperatorSettings();
+          const locked = operator.has(ociManualRefreshPath);
+          const owner = await createLiveSettingsStore(database);
+          const manual = await owner.section({
+            id: ociManualRefreshSettings.id,
+            locked,
+            ...booleanLiveValues(
+              'enabled',
+              locked
+                ? undefined
+                : config.getOptionalBoolean(ociManualRefreshPath),
+            ),
+          });
+          const manualRouter = createLiveSettingsRouter(
+            liveOciManualRefreshPath,
+            manual,
+            httpAuth,
+          );
+          httpRouter.use(
+            manualRouter as unknown as Parameters<typeof httpRouter.use>[0],
+          );
+          readManualSyncEnabled = async () => {
+            if (locked)
+              return (
+                operator.config.getOptionalBoolean(ociManualRefreshPath) ??
+                ociManualRefreshDefault
+              );
+            const { values } = await manual.read();
+            return typeof values.enabled === 'boolean'
+              ? values.enabled
+              : ociManualRefreshDefault;
+          };
+        }
+
         permissionsRegistry.addPermissions(automationContentPermissions);
         const routes = await createRouter({
           db: store,
@@ -171,6 +216,7 @@ export const automationContentPlugin = createBackendPlugin({
           scheduler,
           auditor,
           manualSyncEnabled,
+          readManualSyncEnabled,
           queueRefresh: live?.queue,
         });
         if (live) {

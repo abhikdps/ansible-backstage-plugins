@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { provisionLiveSyncCatalog } = require('./start-fresh.cjs');
+const { provisionLiveSettingsStorage } = require('./start-fresh.cjs');
 
 const memory = { client: 'better-sqlite3', connection: ':memory:' };
 
@@ -36,7 +36,7 @@ async function profileFixture(t, database, { settings = true, catalog } = {}) {
     }),
   );
   return {
-    provision: () => provisionLiveSyncCatalog({ baseConfig, directory }),
+    provision: () => provisionLiveSettingsStorage({ baseConfig, directory }),
     read: async () => JSON.parse(await fs.readFile(profileConfig, 'utf8')),
     directory,
     profileConfig,
@@ -131,10 +131,12 @@ test('keeps deployment catalog storage and skips provisioning when Portal settin
     await profile.provision();
     const after = await profile.read();
     const recordedBefore = JSON.parse(before);
-    const inventory = after.backend.database.plugin['automation-content'];
-    if (inventory) {
-      assert.equal(inventory.connection.filename, 'automation-content.sqlite');
-      delete after.backend.database.plugin['automation-content'];
+    for (const owner of ['automation-content', 'aap']) {
+      const provisioned = after.backend.database.plugin[owner];
+      if (provisioned) {
+        assert.equal(provisioned.connection.filename, `${owner}.sqlite`);
+        delete after.backend.database.plugin[owner];
+      }
     }
     assert.deepEqual(after, recordedBefore);
     await assert.rejects(fs.stat(profile.catalogFile), { code: 'ENOENT' });

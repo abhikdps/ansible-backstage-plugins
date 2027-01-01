@@ -156,7 +156,7 @@ export interface Classification {
 
 export interface AutomationContentApi {
   listRegistries(): Promise<Registry[]>;
-  getRegistryStatus(): Promise<RegistryStatus>;
+  getRegistryStatus(signal?: AbortSignal): Promise<RegistryStatus>;
   queryEERepositories(
     query: EERepositoryQuery,
   ): Promise<EERepositoryQueryResult>;
@@ -305,9 +305,12 @@ export class AutomationContentClient implements AutomationContentApi {
     });
   }
 
-  private async get<T>(path: string): Promise<T> {
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const base = await this.baseUrl();
-    const res = await this.options.fetchApi.fetch(`${base}${path}`);
+    const url = `${base}${path}`;
+    const res = await (signal
+      ? this.options.fetchApi.fetch(url, { signal })
+      : this.options.fetchApi.fetch(url));
     if (!res.ok) throw new ContentApiError(res.status);
     return (await res.json()) as T;
   }
@@ -317,8 +320,8 @@ export class AutomationContentClient implements AutomationContentApi {
     return items;
   }
 
-  async getRegistryStatus(): Promise<RegistryStatus> {
-    return this.get('/registries');
+  async getRegistryStatus(signal?: AbortSignal): Promise<RegistryStatus> {
+    return this.get('/registries', signal);
   }
 
   async queryEERepositories(

@@ -29,6 +29,7 @@ import ExpandMoreIcon from '@material-ui/icons/ExpandMore';
 import { IQuickAccessLinks, allData } from './quickAccessData';
 import OpenInNew from '@material-ui/icons/OpenInNew';
 import { configApiRef, useApi } from '@backstage/core-plugin-api';
+import { automationHubShortcutPath } from '@ansible/aap-common';
 import { Config } from '@backstage/config';
 import { useNavigate } from 'react-router';
 
@@ -37,6 +38,7 @@ export type QuickAccessProps = {
   data: IQuickAccessLinks;
   index: number;
   expanded?: boolean;
+  automationHubUrl?: string | null;
 };
 
 const useStyles = makeStyles(theme => ({
@@ -100,13 +102,17 @@ const QuickAccessAccordion = ({
   index,
   expanded,
   config,
+  automationHubUrl,
 }: QuickAccessProps) => {
   const classes = useStyles();
   const navigate = useNavigate();
   let btnUrl = data.button?.url;
   if (btnUrl?.includes('app-config')) {
     const configKey = btnUrl.split(':')[1];
-    btnUrl = config.getOptionalString(configKey);
+    btnUrl =
+      configKey === automationHubShortcutPath && automationHubUrl !== undefined
+        ? (automationHubUrl ?? undefined)
+        : config.getOptionalString(configKey);
     if (!btnUrl) btnUrl = data.button?.fallbackUrl;
   }
 
@@ -198,7 +204,9 @@ const QuickAccessAccordion = ({
   );
 };
 
-export const QuickAccessCard = () => {
+export const QuickAccessCard = ({
+  automationHubUrl,
+}: { automationHubUrl?: string | null } = {}) => {
   const config = useApi(configApiRef);
   return (
     <Grid item>
@@ -212,6 +220,7 @@ export const QuickAccessCard = () => {
         config={config}
         data={allData.discoverContent}
         index={2}
+        automationHubUrl={automationHubUrl}
       />
       <QuickAccessAccordion config={config} data={allData.create} index={3} />
       <QuickAccessAccordion config={config} data={allData.develop} index={4} />
