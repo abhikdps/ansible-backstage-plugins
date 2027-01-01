@@ -117,7 +117,7 @@ async function renderSettings({
       host,
       ...(mode === 'absent'
         ? []
-        : [provider('content', 'ansible.portal.settings.pah.enabled')]),
+        : [provider('content', 'example.visibility.enabled')]),
       provider('aap'),
       ...(includeAnotherOwner ? [provider('independent')] : []),
     ],
@@ -129,9 +129,10 @@ async function renderSettings({
       [fetchApiRef, { fetch }],
     ],
     config: {
+      example: { visibility: { enabled: mode === 'enabled' } },
       ansible: {
         portal: {
-          settings: { enabled: true, pah: { enabled: mode === 'enabled' } },
+          settings: { enabled: true },
         },
       },
     },

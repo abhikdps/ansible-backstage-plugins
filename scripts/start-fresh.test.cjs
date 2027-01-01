@@ -3,11 +3,11 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { provisionLivePahCatalog } = require('./start-fresh.cjs');
+const { provisionLiveSyncCatalog } = require('./start-fresh.cjs');
 
 const memory = { client: 'better-sqlite3', connection: ':memory:' };
 
-async function profileFixture(t, database, { live = true, catalog } = {}) {
+async function profileFixture(t, database, { settings = true, catalog } = {}) {
   const directory = await fs.mkdtemp(
     path.join(tmpdir(), 'portal-catalog-test-'),
   );
@@ -19,7 +19,7 @@ async function profileFixture(t, database, { live = true, catalog } = {}) {
     baseConfig,
     JSON.stringify({
       backend: { database },
-      ansible: { portal: { settings: { pah: { live } } } },
+      ansible: { portal: { settings: { enabled: settings } } },
     }),
   );
   await fs.writeFile(
@@ -36,7 +36,7 @@ async function profileFixture(t, database, { live = true, catalog } = {}) {
     }),
   );
   return {
-    provision: () => provisionLivePahCatalog({ baseConfig, directory }),
+    provision: () => provisionLiveSyncCatalog({ baseConfig, directory }),
     read: async () => JSON.parse(await fs.readFile(profileConfig, 'utf8')),
     directory,
     profileConfig,
@@ -44,7 +44,7 @@ async function profileFixture(t, database, { live = true, catalog } = {}) {
   };
 }
 
-test('provisions a private catalog for an in-memory profile with live PAH', async t => {
+test('provisions a private catalog for an in-memory profile with Portal settings', async t => {
   const profile = await profileFixture(t, memory);
   await profile.provision();
   const config = await profile.read();
@@ -84,10 +84,10 @@ test('upgrades a resumed profile whose catalog connection uses memory', async t 
   assert.equal(await fs.readFile(adminFile, 'utf8'), 'existing setup');
 });
 
-test('reads the live PAH flag from the merged profile configuration', async t => {
-  const profile = await profileFixture(t, memory, { live: false });
+test('provisions storage when Portal settings are enabled without source-specific flags', async t => {
+  const profile = await profileFixture(t, memory, { settings: false });
   const config = await profile.read();
-  config.ansible = { portal: { settings: { pah: { live: true } } } };
+  config.ansible = { portal: { settings: { enabled: true } } };
   await fs.writeFile(profile.profileConfig, JSON.stringify(config));
   await profile.provision();
   assert.equal(
@@ -96,9 +96,9 @@ test('reads the live PAH flag from the merged profile configuration', async t =>
   );
 });
 
-test('keeps deployment catalog storage and skips provisioning when live PAH is disabled', async t => {
+test('keeps deployment catalog storage and skips provisioning when Portal settings are disabled', async t => {
   const profiles = await Promise.all([
-    profileFixture(t, memory, { live: false }),
+    profileFixture(t, memory, { settings: false }),
     profileFixture(t, { client: 'pg', connection: { host: 'localhost' } }),
     profileFixture(t, {
       ...memory,

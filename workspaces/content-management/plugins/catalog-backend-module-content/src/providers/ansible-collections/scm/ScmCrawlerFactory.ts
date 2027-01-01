@@ -18,6 +18,7 @@ export class ScmCrawlerFactory {
 
   async createCrawler(
     sourceConfig: AnsibleGitContentsSourceConfig,
+    requireComplete = false,
   ): Promise<ScmCrawler> {
     const { scmProvider, host, organization } = sourceConfig;
 
@@ -25,6 +26,7 @@ export class ScmCrawlerFactory {
       scmProvider,
       host,
       organization,
+      ...(requireComplete && { requireCompleteTree: true }),
       ...(sourceConfig.checkSSL === undefined
         ? {}
         : { checkSSL: sourceConfig.checkSSL }),
@@ -35,12 +37,14 @@ export class ScmCrawlerFactory {
         sourceConfig,
         logger: this.logger,
         scmClient,
+        requireComplete,
       });
     } else if (scmProvider === 'gitlab') {
       return new GitlabCrawler({
         sourceConfig,
         logger: this.logger,
         scmClient,
+        requireComplete,
       });
     }
 

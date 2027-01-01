@@ -331,7 +331,7 @@ async function verifyAapSetup(localDev: boolean) {
       ansible: {
         portal: {
           ...config.ansible.portal,
-          settings: { enabled: true, pah: { enabled: localDev } },
+          settings: { enabled: true },
           onboarding: {
             ...config.ansible.portal.onboarding,
             ...(localDev
@@ -678,7 +678,6 @@ it('enforces operator locks on setup TLS and PAH values and ignores disabled own
       ansible: {
         rhaap: { checkSSL: true },
         portal: {
-          settings: { pah: { enabled: true } },
           onboarding: {
             allowUnverifiedAapTls: true,
             contributions: [{ enabled: false }],

@@ -65,6 +65,7 @@ export interface ScmCrawlerConfig {
   sourceConfig: AnsibleGitContentsSourceConfig;
   logger: LoggerService;
   scmClient: ScmClient;
+  requireComplete?: boolean;
 }
 
 const SKIP_DIRS = new Set([
@@ -88,11 +89,13 @@ export abstract class BaseScmCrawler implements ScmCrawler {
   protected readonly config: AnsibleGitContentsSourceConfig;
   protected readonly logger: LoggerService;
   protected readonly client: ScmClient;
+  private readonly requireComplete: boolean;
 
   constructor(crawlerConfig: ScmCrawlerConfig) {
     this.config = crawlerConfig.sourceConfig;
     this.logger = crawlerConfig.logger;
     this.client = crawlerConfig.scmClient;
+    this.requireComplete = crawlerConfig.requireComplete ?? false;
   }
 
   protected getSourceId(): string {
@@ -211,6 +214,7 @@ export abstract class BaseScmCrawler implements ScmCrawler {
         });
       }
     } catch (error) {
+      if (this.requireComplete) throw error;
       const errorMsg = formatUnknownError(error);
       skippedRepos.push({
         repo: repo.fullPath,
@@ -445,6 +449,7 @@ export abstract class BaseScmCrawler implements ScmCrawler {
       this.logEmptyRootDirectory(path, contents, repo, ref);
       return this.processDirectoryContents(contents, repo, ref, depth, signal);
     } catch (error) {
+      if (this.requireComplete) throw error;
       this.logCrawlError(error, repo, ref, path);
       return [];
     }
@@ -570,6 +575,7 @@ export abstract class BaseScmCrawler implements ScmCrawler {
         metadata: validation.data,
       };
     } catch (error) {
+      if (this.requireComplete) throw error;
       this.logger.warn(
         `[${crawlerName}] Error processing ${repo.fullPath}/${path}@${ref}: ${error}`,
       );

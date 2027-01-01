@@ -215,7 +215,7 @@ function profileConfigs(profile) {
   ];
 }
 
-async function provisionLivePahCatalog(profile) {
+async function provisionLiveSyncCatalog(profile) {
   const files = profileConfigs(profile);
   const effective = await ConfigSources.toConfig(
     ConfigSources.merge(
@@ -223,7 +223,8 @@ async function provisionLivePahCatalog(profile) {
     ),
   );
   effective.close();
-  if (effective.getOptionalBoolean('ansible.portal.settings.pah.live') !== true)
+  // The bundled sync contributors use live apply with a persistent catalog.
+  if (effective.getOptionalBoolean('ansible.portal.settings.enabled') !== true)
     return;
 
   const database = effective.getConfig('backend.database');
@@ -554,7 +555,7 @@ async function main() {
       );
   console.log(`Local profile: ${profile.directory}`);
   try {
-    await provisionLivePahCatalog(profile);
+    await provisionLiveSyncCatalog(profile);
     const backendRequire = createRequire(
       path.join(repo, 'workspaces/portal-core/packages/backend/package.json'),
     );
@@ -587,4 +588,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { provisionLivePahCatalog };
+module.exports = { provisionLiveSyncCatalog };

@@ -1,3 +1,4 @@
+import { supportsLiveSync } from '../liveSync/capability';
 import { getResolvedCatalogProvidersConfig } from '../catalogProviderConfig';
 import {
   readSchedulerServiceTaskScheduleDefinitionFromConfig,
@@ -9,7 +10,7 @@ import type { Config } from '@backstage/config';
 export const livePahPath = '/internal/portal-settings/pah';
 
 export function livePahEnabled(config: Config) {
-  return config.getOptionalBoolean('ansible.portal.settings.pah.live') === true;
+  return supportsLiveSync(config, 'pahCollections');
 }
 
 export type PAHRepositoryConfig = {

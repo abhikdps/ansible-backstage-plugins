@@ -1,3 +1,4 @@
+import { ScmHttpError } from './types';
 import { fetch as undiciFetch, Agent } from 'undici';
 import { BaseScmClient, ScmClientOptions } from './ScmClient';
 import type {
@@ -199,7 +200,10 @@ export class GithubClient extends BaseScmClient {
 
     if (!response.ok) {
       const error = await response.text();
-      throw new Error(`GitHub API error (${response.status}): ${error}`);
+      throw new ScmHttpError(
+        response.status,
+        `GitHub API error (${response.status}): ${error}`,
+      );
     }
 
     return response.json() as Promise<T>;
@@ -422,6 +426,15 @@ export class GithubClient extends BaseScmClient {
         type: item.type === 'dir' ? 'dir' : 'file',
       }));
     } catch (error) {
+      if (this.config.requireCompleteTree) {
+        if (path && error instanceof ScmHttpError && error.status === 404) {
+          // A configured directory may legitimately be absent. Verify the
+          // repository/ref is readable before treating that path as empty.
+          await this.getContents(repo, ref, '', signal);
+          return [];
+        }
+        throw error;
+      }
       this.logger.debug(
         `[GithubClient] Could not get contents for ${repo.fullPath}/${path}@${ref}: ${error}`,
       );

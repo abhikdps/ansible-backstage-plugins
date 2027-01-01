@@ -71,6 +71,7 @@ export interface ContentRouterOptions {
   pahCollectionProviders: ContentPahCollectionProvider[];
   getLivePahProviders?(): Promise<ContentPahCollectionProvider[]>;
   ansibleGitContentsProviders?: ContentAnsibleGitContentsProvider[];
+  getLiveGitProviders?(): Promise<ContentAnsibleGitContentsProvider[]>;
   httpAuth: HttpAuthService;
   userInfo: UserInfoService;
   auth: AuthService;
@@ -148,10 +149,15 @@ export function createRouter(
     options.getLivePahProviders
       ? options.getLivePahProviders()
       : pahCollectionProviders;
+  const currentGit = async () =>
+    options.getLiveGitProviders
+      ? options.getLiveGitProviders()
+      : ansibleGitContentsProviders;
   const buildContentSyncStatusPayload = async () =>
     getContentSyncStatus({
       ...options,
       pahCollectionProviders: await currentPah(),
+      ansibleGitContentsProviders: await currentGit(),
     });
 
   // eslint-disable-next-line new-cap
@@ -160,14 +166,6 @@ export function createRouter(
 
   // Note: Don't apply express.json() globally to avoid conflicts with catalog backend.
   // Apply it only to specific routes that need JSON body parsing (e.g. POST handlers).
-
-  const _GIT_CONTENTS_PROVIDERS = new Map<
-    string,
-    ContentAnsibleGitContentsProvider
-  >();
-  for (const provider of ansibleGitContentsProviders) {
-    _GIT_CONTENTS_PROVIDERS.set(provider.getSourceId(), provider);
-  }
 
   const requireSuperuserMiddleware = createRequireSuperuserMiddleware({
     httpAuth,
@@ -280,19 +278,6 @@ export function createRouter(
   }
 
   if (includeContent) {
-    const getProvidersFromFilters = (
-      filters: SyncFilter[],
-    ): ContentAnsibleGitContentsProvider[] => {
-      const matchedIds = findMatchingProviders(
-        ansibleGitContentsProviders,
-        filters,
-      );
-      return Array.from(matchedIds).flatMap(id => {
-        const provider = _GIT_CONTENTS_PROVIDERS.get(id);
-        return provider === undefined ? [] : [provider];
-      });
-    };
-
     router.post(
       '/ansible/sync/from-aap/content',
       express.json(),
@@ -447,10 +432,14 @@ export function createRouter(
         const validFilters = filters.filter(
           f => !invalidFilters.some(inv => inv.filter === f),
         );
+        const activeGit = await currentGit();
+        const matchedIds = findMatchingProviders(activeGit, validFilters);
         const providersToSync =
           filters.length === 0
-            ? ansibleGitContentsProviders
-            : getProvidersFromFilters(validFilters);
+            ? activeGit
+            : activeGit.filter(provider =>
+                matchedIds.has(provider.getSourceId()),
+              );
 
         logger.info(
           `Starting Ansible Git Contents sync for ${
@@ -468,7 +457,7 @@ export function createRouter(
               parseSourceId(sourceId);
             const taskId = provider.getTaskId();
 
-            if (!taskId) {
+            if (!taskId && !provider.triggerLiveSync) {
               logger.error(
                 `Cannot trigger sync for ${sourceId}: provider not yet initialized`,
               );
@@ -486,7 +475,8 @@ export function createRouter(
             }
 
             try {
-              await scheduler.triggerTask(taskId);
+              if (provider.triggerLiveSync) await provider.triggerLiveSync();
+              else if (taskId) await scheduler.triggerTask(taskId);
             } catch (err) {
               if (err instanceof ConflictError) {
                 logger.info(
@@ -526,6 +516,19 @@ export function createRouter(
           });
         }
 
+        if (
+          options.getLiveGitProviders &&
+          validFilters.length &&
+          !providersToSync.length
+        ) {
+          response
+            .status(400)
+            .json({
+              error: 'No active Git discovery source matches the filters.',
+            });
+          return;
+        }
+
         const summary: SyncStatus & { total: number } = {
           total: results.length,
           sync_started: results.filter(r => r.status === 'sync_started').length,
@@ -535,8 +538,7 @@ export function createRouter(
           invalid: results.filter(r => r.status === 'invalid').length,
         };
 
-        const emptyRequest =
-          filters.length === 0 && ansibleGitContentsProviders.length === 0;
+        const emptyRequest = filters.length === 0 && activeGit.length === 0;
         const statusCode = getSyncResponseStatusCode({ results, emptyRequest });
 
         response.status(statusCode).json({

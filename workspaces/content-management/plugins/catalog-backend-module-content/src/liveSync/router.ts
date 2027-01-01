@@ -2,16 +2,23 @@ import type { HttpAuthService } from '@backstage/backend-plugin-api';
 import { ConflictError, InputError } from '@backstage/errors';
 import express, { type Router } from 'express';
 import { InvalidSetupSettings } from '@ansible/portal-plugin-node';
-import { livePahPath } from './config';
-import type { createLivePah } from './liveService';
+import type { LiveSettingsSnapshot, Values } from '@ansible/portal-plugin-node';
 
-export function createLivePahRouter(
-  service: Awaited<ReturnType<typeof createLivePah>>,
+export function createLiveSettingsRouter(
+  path: string,
+  service: {
+    read(): Promise<LiveSettingsSnapshot>;
+    save(
+      expected: string,
+      values: Values,
+      actor: string,
+    ): Promise<LiveSettingsSnapshot>;
+  },
   httpAuth: HttpAuthService,
 ): Router {
   const router = express.Router();
   router.all(
-    livePahPath,
+    path,
     express.json({ limit: '32kb' }),
     async (request, response) => {
       response.set('Cache-Control', 'no-store');

@@ -17,9 +17,11 @@ import {
   type IsLocked,
   type Patch,
   type SetupProviderBinding,
+  type SettingsAdminBinding,
   type Values,
 } from '@ansible/portal-plugin-node';
 import { discoveryAdminSettings } from './discoveryAdmin';
+import { liveGitEnabled, liveGitPath } from '../git/config';
 
 function configuredGitSources(config: Config, path: string) {
   return (['github', 'gitlab'] as const).flatMap(kind =>
@@ -68,7 +70,7 @@ export function gitBinding(config: Config, root: string, isLocked: IsLocked) {
     config.getOptionalBoolean(enabledPath) ?? config.has(providers);
   const existing = configuredGitSources(config, providers);
   const fallback = { frequency: 120, timeout: 30 };
-  const configPaths = {
+  const configPaths: Record<string, string> = {
     enabled: enabledPath,
     sources: providers,
     ...scheduleFields(schedulePath),
@@ -193,10 +195,43 @@ export function gitBinding(config: Config, root: string, isLocked: IsLocked) {
       return result;
     },
   };
-  return {
+  const admin: SettingsAdminBinding = discoveryAdminSettings(
+    gitDiscoverySettings,
     setup,
-    admin: discoveryAdminSettings(gitDiscoverySettings, setup, configPaths, {
-      sources: choices,
-    }),
-  };
+    configPaths,
+    { sources: choices },
+  );
+  if (liveGitEnabled(config)) {
+    const id = gitDiscoverySettings.id;
+    admin.live = {
+      pluginId: 'catalog',
+      path: liveGitPath,
+      readDocument: values => ({
+        version: 2,
+        setupContributions: { [id]: { version: 1, values } },
+      }),
+      writeDocument: document =>
+        document.setupContributions?.[id]?.values ?? {},
+    };
+  }
+
+  function seed(effective: Config) {
+    const values: Values = {
+      ...(effective.has(enabledPath) && {
+        enabled: effective.getBoolean(enabledPath),
+      }),
+      ...(effective.has(schedulePath) &&
+        scheduleValues(effective, schedulePath)),
+      ...(effective.has(providers) && {
+        sources: configuredGitSources(effective, providers),
+      }),
+    };
+    return Object.fromEntries(
+      Object.entries(values).filter(
+        ([name, value]) => value !== undefined && !isLocked(configPaths[name]),
+      ),
+    );
+  }
+
+  return { setup, admin, seed };
 }

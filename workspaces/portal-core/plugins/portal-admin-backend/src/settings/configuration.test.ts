@@ -159,7 +159,6 @@ async function instance(
       portal: {
         settings: {
           enabled: true,
-          pah: { enabled: true },
           cli: {
             serviceAccounts: [
               {

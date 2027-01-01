@@ -180,18 +180,6 @@ export interface Config {
     };
   };
   ansible?: {
-    portal?: {
-      settings?: {
-        pah?: {
-          /** Enable live reconciliation for PAH repository settings. */
-          live?: boolean;
-          /** Enable the PAH settings contributor.
-           * @visibility frontend
-           */
-          enabled?: boolean;
-        };
-      };
-    };
     /**
      * Optional for Git-only content. `baseUrl` and `token` are required at
      * runtime when an enabled PAH repository is configured.

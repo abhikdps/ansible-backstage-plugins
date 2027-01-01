@@ -31,7 +31,7 @@ for an AAP gateway with a private certificate.
 
 After checking the connection, select organizations and choose **Continue to
 plugin settings**. Expand the relevant settings to configure AAP identity sync,
-AAP job-template sync, PAH collections if enabled, Git discovery, and OCI registry
+AAP job-template sync, PAH collections, Git discovery, and OCI registry
 discovery. Each AAP sync has its own interval and timeout. PAH and Git support a
 default schedule and source overrides. OCI scheduling applies per registry.
 Review the draft and select **Save and restart**.
@@ -65,15 +65,9 @@ yarn start:fresh --base-config ./app-config.wizard.yaml
 - Remove the specific AAP `orgsUsersTeams` or `jobTemplates` settings you want to
   configure under `catalog.providers.rhaap.development.sync`. If a split
   `catalog.providers.aap` root exists, use that root.
-- For PAH, set `ansible.portal.settings.pah.enabled: true` and remove the
-  `pahCollections.repositories` list from the active content root to let the
-  wizard own it. Remove its `enabled` or `schedule` values if you also want to
-  delegate those controls. Set `ansible.portal.settings.pah.live: true` in the
-  base config to apply repository edits without a Portal restart. When the
-  catalog uses in-memory SQLite, the launcher provisions `catalog.sqlite` in
-  the private profile at creation or on the next `--resume`. Existing setup
-  revisions and any configured persistent catalog storage carry over. The
-  catalog repopulates from its sources on sync when it gets a new database.
+- For PAH, remove the `pahCollections.repositories` list from the active
+  content root to let Portal own it. Remove its `enabled` or `schedule` values
+  to delegate those controls.
 - For Git, keep the deployment's `integrations.github` and `integrations.gitlab`
   connections. Unset `sync.ansibleGitContents.providers` to let the wizard
   choose sources from those connections. Unset `enabled` and `schedule` to
@@ -152,10 +146,12 @@ restore the last revision with a verified AAP administrator sign-in.
 yarn start:fresh --resume /absolute/path/to/your/profile --restore-aap-sign-in
 ```
 
-The failed revision remains available for diagnosis. PAH changes still require
-manual activation. To show the PAH section, set
-`ansible.portal.settings.pah.enabled` to `true` in the profile's `app-config.json`
-before resuming it. Operator-provided repository lists are read-only in the UI.
+The failed revision remains available for diagnosis. PAH and Git discovery
+appear under **Content Management** and support live Day 2 edits with a
+persistent catalog and global schedules. The launcher provisions a private
+`catalog.sqlite` when the local catalog uses in-memory SQLite. It reuses the
+same catalog file on resume, and saved setup revisions carry over. Explicit
+deployment values remain read-only. OCI registry edits still apply on restart.
 
 ## Manual restart and preconfigured upgrade
 

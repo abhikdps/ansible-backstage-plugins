@@ -6,12 +6,6 @@ export interface Config {
          * @visibility frontend
          */
         enabled?: boolean;
-        pah?: {
-          /** Enable the PAH settings contribution.
-           * @visibility frontend
-           */
-          enabled?: boolean;
-        };
       };
     };
   };

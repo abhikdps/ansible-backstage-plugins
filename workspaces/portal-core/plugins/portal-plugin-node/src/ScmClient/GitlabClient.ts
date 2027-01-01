@@ -1,3 +1,4 @@
+import { ScmHttpError } from './types';
 import { fetch as undiciFetch, Agent } from 'undici';
 import { BaseScmClient, ScmClientOptions } from './ScmClient';
 import type { RepositoryInfo, DirectoryEntry, UrlBuildOptions } from './types';
@@ -52,7 +53,10 @@ export class GitlabClient extends BaseScmClient {
 
     if (!response.ok) {
       const error = await response.text();
-      throw new Error(`GitLab API error (${response.status}): ${error}`);
+      throw new ScmHttpError(
+        response.status,
+        `GitLab API error (${response.status}): ${error}`,
+      );
     }
 
     return response.json() as Promise<T>;
@@ -386,6 +390,20 @@ export class GitlabClient extends BaseScmClient {
 
       return allEntries;
     } catch (error) {
+      if (this.config.requireCompleteTree) {
+        if (
+          page === 1 &&
+          path &&
+          error instanceof ScmHttpError &&
+          error.status === 404
+        ) {
+          // A configured directory may legitimately be absent. Verify the
+          // repository/ref is readable before treating that path as empty.
+          await this.getContents(repo, ref, '', signal);
+          return [];
+        }
+        throw error;
+      }
       this.logger.warn(
         `[GitlabClient] Error getting contents for ${repo.fullPath}/${path}@${ref}: ${error}`,
       );

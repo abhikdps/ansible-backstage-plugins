@@ -30,6 +30,8 @@ export interface ScmClientConfig {
   apiBaseUrl?: string;
   /** When false, TLS certificate verification is disabled (e.g. self-signed or internal CA). Default true. */
   checkSSL?: boolean;
+  /** Propagate incomplete directory reads to snapshot-producing consumers. */
+  requireCompleteTree?: boolean;
   /**
    * When true, GitLab API requests use `Authorization: Bearer` (OAuth access tokens from the scaffolder).
    * When false/undefined, uses `PRIVATE-TOKEN` (personal/project/group access tokens from integration config).
@@ -42,4 +44,13 @@ export interface UrlBuildOptions {
   ref: string;
   path: string;
   type: 'file' | 'dir';
+}
+
+export class ScmHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }

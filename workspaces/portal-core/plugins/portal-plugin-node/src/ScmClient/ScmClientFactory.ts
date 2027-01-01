@@ -49,6 +49,7 @@ export interface CreateScmClientOptions {
    */
   repository?: string;
   checkSSL?: boolean;
+  requireCompleteTree?: boolean;
   token?: string;
 }
 
@@ -71,6 +72,7 @@ export class ScmClientFactory {
       organization,
       repository,
       checkSSL,
+      requireCompleteTree,
       token: providedToken,
     } = options;
 
@@ -123,6 +125,7 @@ export class ScmClientFactory {
             }),
         apiBaseUrl,
         checkSSL,
+        requireCompleteTree,
       };
       return new GithubClient({ config, logger: this.logger });
     }
@@ -147,6 +150,7 @@ export class ScmClientFactory {
         token,
         apiBaseUrl,
         checkSSL,
+        requireCompleteTree,
         // Scaffolder USER_OAUTH_TOKEN is an OAuth access token; GitLab expects Bearer, not PRIVATE-TOKEN.
         gitlabUseBearerAuth: Boolean(providedToken),
       };

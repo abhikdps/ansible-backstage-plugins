@@ -3,10 +3,16 @@ import type { Entity } from '@backstage/catalog-model';
 import type { Values } from '@ansible/portal-plugin-node';
 
 type Client = Awaited<ReturnType<DatabaseService['getClient']>>;
-const table = 'ansible_pah_live_settings';
-const revisions = 'ansible_pah_live_revisions';
+export type LiveSyncKind = 'pah' | 'git';
 
-export async function ensurePahMode(database: DatabaseService, live: boolean) {
+const tableName = (kind: LiveSyncKind) => `ansible_${kind}_live_settings`;
+
+export async function ensureLiveSyncMode(
+  database: DatabaseService,
+  live: boolean,
+  kind: LiveSyncKind,
+  label: string,
+) {
   const db = await database.getClient();
   if (live && isSqlite(db)) {
     const filename = db.client.config.connection?.filename;
@@ -17,13 +23,13 @@ export async function ensurePahMode(database: DatabaseService, live: boolean) {
       /[?&]mode=memory(?:&|$)/.test(filename)
     ) {
       throw new Error(
-        'Live PAH requires a persistent catalog database. Configure a catalog SQLite file or PostgreSQL.',
+        `Live ${label} requires a persistent catalog database. Configure a catalog SQLite file or PostgreSQL.`,
       );
     }
   }
-  if (!live && (await db.schema.hasTable(table)))
+  if (!live && (await db.schema.hasTable(tableName(kind))))
     throw new Error(
-      'This catalog has live PAH settings. Keep live PAH enabled until the sources are migrated back to startup configuration.',
+      `This catalog has live ${label} settings. Keep live ${label} enabled until the sources are migrated back to startup configuration.`,
     );
 }
 
@@ -31,15 +37,16 @@ function isSqlite(db: Client) {
   return ['sqlite3', 'better-sqlite3'].includes(db.client.config.client);
 }
 
-export type PahSchedule = {
+export type LiveSchedule = {
   interval: number | null;
   cron?: string;
   timeout: number;
   delay: number;
 };
 
-export type PahSyncRow = {
-  schedule: PahSchedule;
+export type LiveSyncRow = {
+  schedule: LiveSchedule;
+  fingerprint?: string;
   due: number | null;
   lease?: { token: string; expires: number };
   outcome: 'pending' | 'success' | 'failure';
@@ -50,7 +57,7 @@ export type PahSyncRow = {
   entities?: Entity[];
 };
 
-export type PahLiveState = {
+export type LiveSyncState = {
   desired: string;
   active: string;
   values: Values;
@@ -60,12 +67,18 @@ export type PahLiveState = {
   /** Provider registrations persisted during the initial migration. */
   legacy: string[];
   environment: string;
-  rows: Record<string, PahSyncRow>;
-  retained?: Record<string, PahSyncRow>;
+  rows: Record<string, LiveSyncRow>;
+  retained?: Record<string, LiveSyncRow>;
 };
 
-export async function createPahLiveStore(db: Client, seed: () => PahLiveState) {
-  async function remember(client: Client, state: PahLiveState) {
+export async function createLiveStore(
+  db: Client,
+  kind: LiveSyncKind,
+  seed: () => LiveSyncState,
+) {
+  const table = tableName(kind);
+  const revisions = `ansible_${kind}_live_revisions`;
+  async function remember(client: Client, state: LiveSyncState) {
     await client(revisions).insert({
       id: state.desired,
       actor: state.actor,
@@ -74,9 +87,9 @@ export async function createPahLiveStore(db: Client, seed: () => PahLiveState) {
     });
   }
 
-  const migration = '001_live_pah_settings';
+  const migration = `001_live_${kind}_settings`;
   await db.migrate.latest({
-    tableName: 'ansible_pah_live_migrations',
+    tableName: `ansible_${kind}_live_migrations`,
     migrationSource: {
       getMigrations: async () => [migration],
       getMigrationName: name => String(name),
@@ -111,13 +124,13 @@ export async function createPahLiveStore(db: Client, seed: () => PahLiveState) {
   let pending = Promise.resolve();
   async function run<T>(
     client: Client,
-    operation: (state: PahLiveState) => T | Promise<T>,
+    operation: (state: LiveSyncState) => T | Promise<T>,
     lock: boolean,
   ) {
     const query = client(table).where({ id: 1 }).select('document');
     const row = await (lock ? query.forUpdate() : query).first();
-    if (!row) throw new Error('Missing PAH runtime settings.');
-    const state = JSON.parse(row.document) as PahLiveState;
+    if (!row) throw new Error(`Missing ${kind} runtime settings.`);
+    const state = JSON.parse(row.document) as LiveSyncState;
     const previous = state.desired;
     const result = await operation(state);
     const next = JSON.stringify(state);
@@ -132,10 +145,10 @@ export async function createPahLiveStore(db: Client, seed: () => PahLiveState) {
     return result;
   }
   return {
-    async read(): Promise<PahLiveState> {
+    async read(): Promise<LiveSyncState> {
       return run(db, state => state, false);
     },
-    async change<T>(operation: (state: PahLiveState) => T | Promise<T>) {
+    async change<T>(operation: (state: LiveSyncState) => T | Promise<T>) {
       if (!sqlite) return db.transaction(tx => run(tx, operation, true));
       // The local SQLite catalog uses a single connection and a single backend.
       // Maintain the publication lock without holding its only DB connection.

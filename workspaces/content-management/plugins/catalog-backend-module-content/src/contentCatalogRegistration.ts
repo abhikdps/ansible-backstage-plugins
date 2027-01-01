@@ -23,6 +23,7 @@ import type {
 
 import { PAHCollectionProvider } from './providers/PAHCollectionProvider';
 import { livePahEnabled } from './pah/config';
+import { liveGitEnabled } from './git/config';
 import { AnsibleGitContentsProvider } from './providers/AnsibleGitContentsProvider';
 
 export const contentCatalogRegistration: ContentCatalogRegistration = {
@@ -40,11 +41,12 @@ export const contentCatalogRegistration: ContentCatalogRegistration = {
             scheduler,
           },
         );
-    const ansibleGitContentsProviders =
-      await AnsibleGitContentsProvider.fromConfig(config, {
-        logger,
-        scheduler,
-      });
+    const ansibleGitContentsProviders = liveGitEnabled(config)
+      ? []
+      : await AnsibleGitContentsProvider.fromConfig(config, {
+          logger,
+          scheduler,
+        });
 
     logger.info(
       `[catalog-module-content]: Created ${ansibleGitContentsProviders.length} Ansible Git Contents provider(s)`,

@@ -114,7 +114,9 @@ it('opens wizard selections for Day 2 and saves the same versioned records', () 
     },
   });
   const gitValues = updated.setupContributions![gitId].values;
-  expect(sections[0].project(gitValues)).toContainEqual([
+  expect(
+    sections.find(section => section.form.id === gitId)!.project(gitValues),
+  ).toContainEqual([
     `${gitRoot}.schedule`,
     { frequency: { minutes: 90 }, timeout: { minutes: 15 } },
   ]);
@@ -153,7 +155,11 @@ it('validates complete Git edits and supports removing the last source when disc
     'timeout no greater',
   );
   const saved = git.update(context, { enabled: false, sources: [] });
-  expect(sections[0].project(saved.setupContributions![gitId].values)).toEqual([
+  expect(
+    sections
+      .find(section => section.form.id === gitId)!
+      .project(saved.setupContributions![gitId].values),
+  ).toEqual([
     [`${gitRoot}.enabled`, false],
     [`${gitRoot}.providers`, {}],
   ]);
@@ -189,9 +195,11 @@ it('persists an empty OCI list and rejects unapproved and malformed nested field
     }),
   ).toThrow('approved selections');
   const saved = oci.update(context, { registries: [] });
-  expect(sections[1].project(saved.setupContributions![ociId].values)).toEqual([
-    [`${ociRoot}.registries`, []],
-  ]);
+  expect(
+    sections
+      .find(section => section.form.id === ociId)!
+      .project(saved.setupContributions![ociId].values),
+  ).toEqual([[`${ociRoot}.registries`, []]]);
 });
 
 it('honors deployment locks and keeps an unsupported saved section read-only', () => {

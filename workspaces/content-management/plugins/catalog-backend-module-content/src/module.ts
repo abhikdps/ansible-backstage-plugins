@@ -15,10 +15,12 @@ import { catalogModelExtensionPoint } from '@backstage/plugin-catalog-node/alpha
 import { portalCatalogStatusSourcesServiceRef } from '@ansible/portal-plugin-node';
 import { contentCatalogRegistration } from './contentCatalogRegistration';
 import { createRouter, getContentSyncStatus } from './router';
-import { livePahEnabled } from './pah/config';
+import { livePahEnabled, livePahPath } from './pah/config';
 import { createLivePah } from './pah/liveService';
-import { createLivePahRouter } from './pah/liveRouter';
-import { ensurePahMode } from './pah/liveStore';
+import { createLiveSettingsRouter } from './liveSync/router';
+import { ensureLiveSyncMode } from './liveSync/store';
+import { liveGitEnabled, liveGitPath } from './git/config';
+import { createLiveGit } from './git/liveGit';
 
 export function createContentCatalogModule(
   slice: 'content' | 'content-contributor',
@@ -59,7 +61,14 @@ export function createContentCatalogModule(
         }) {
           assertContentCatalogEntryAllowed(slice);
           const useLivePah = livePahEnabled(config);
-          await ensurePahMode(database, useLivePah);
+          const useLiveGit = liveGitEnabled(config);
+          await ensureLiveSyncMode(database, useLivePah, 'pah', 'PAH');
+          await ensureLiveSyncMode(
+            database,
+            useLiveGit,
+            'git',
+            'Git discovery',
+          );
           const providers = await runWithCatalogProvidersConfigRoot(
             CATALOG_PROVIDERS_CONTENT,
             () =>
@@ -69,17 +78,12 @@ export function createContentCatalogModule(
                 scheduler,
               }),
           );
-          const livePah = useLivePah
-            ? await createLivePah({
-                config,
-                database,
-                lifecycle,
-                logger,
-                scheduler,
-              })
-            : undefined;
+          const deps = { config, database, lifecycle, logger, scheduler };
+          const livePah = useLivePah ? await createLivePah(deps) : undefined;
+          const liveGit = useLiveGit ? await createLiveGit(deps) : undefined;
           const all = [
             ...(livePah?.entityProviders ?? []),
+            ...(liveGit?.entityProviders ?? []),
             ...providers.pahCollectionProviders,
             ...providers.ansibleGitContentsProviders,
           ];
@@ -107,6 +111,9 @@ export function createContentCatalogModule(
                   pahCollectionProviders:
                     livePah?.cachedProviders() ??
                     providers.pahCollectionProviders,
+                  ansibleGitContentsProviders:
+                    liveGit?.cachedProviders() ??
+                    providers.ansibleGitContentsProviders,
                 }),
             },
           });
@@ -131,6 +138,7 @@ export function createContentCatalogModule(
               ...services,
               ...providers,
               getLivePahProviders: livePah?.providers,
+              getLiveGitProviders: liveGit?.providers,
               catalogClient: new CatalogClient({ discoveryApi: discovery }),
               allowedExternalAccessSubjects:
                 allowedExternalAccessSubjects.length
@@ -138,13 +146,19 @@ export function createContentCatalogModule(
                   : undefined,
             })) as any,
           );
-          if (livePah) {
-            httpRouter.use(
-              createLivePahRouter(
-                livePah,
-                services.httpAuth,
-              ) as unknown as Parameters<typeof httpRouter.use>[0],
-            );
+          for (const [path, service] of [
+            [livePahPath, livePah],
+            [liveGitPath, liveGit],
+          ] as const) {
+            if (service) {
+              httpRouter.use(
+                createLiveSettingsRouter(
+                  path,
+                  service,
+                  services.httpAuth,
+                ) as unknown as Parameters<typeof httpRouter.use>[0],
+              );
+            }
           }
           ready = true;
         },

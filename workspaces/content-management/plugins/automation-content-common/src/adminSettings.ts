@@ -5,8 +5,6 @@ import type {
 } from '@ansible/portal-extension-common';
 import { setupScheduleFields } from '@ansible/portal-extension-common';
 
-export const pahSettingsEnabledKey = 'ansible.portal.settings.pah.enabled';
-
 export const ociManualRefreshPath = 'automationContent.manualSync.enabled';
 export const ociManualRefreshDefault = true;
 
@@ -33,7 +31,7 @@ export const ociManualRefreshSettings = {
 const pahSection = {
   id: 'automation-content.pah-repository',
   title: 'Private Automation Hub repositories',
-  category: 'Sync Settings',
+  category: 'Content Management',
 };
 
 const repositorySchema: SetupSettingsSchema = {

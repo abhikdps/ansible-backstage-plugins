@@ -1,7 +1,6 @@
 import {
   ociManualRefreshSettings,
   pahRepositorySettings,
-  pahSettingsEnabledKey,
 } from '@ansible/automation-content-common/adminSettings';
 import {
   gitDiscoverySettings,
@@ -146,7 +145,6 @@ const automationContentPlugin: FrontendPlugin = createFrontendPlugin({
       name: 'pah-repository',
       params: {
         settings: pahRepositorySettings,
-        enabledByConfig: pahSettingsEnabledKey,
         loadEditor: async () =>
           (await import('./components/PahSettingsEditor')).PahSettingsEditor,
       },

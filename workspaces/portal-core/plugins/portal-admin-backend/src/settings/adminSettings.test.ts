@@ -68,16 +68,12 @@ it('applies both contributors across restarts and filters PAH when disabled', as
   const oldKey = process.env.BACKEND_SECRET;
   const oldSupervised = process.env.PORTAL_SUPERVISED_RESTART;
   process.env.BACKEND_SECRET = key.toString('base64');
-  const configuration = (
-    pah: boolean,
-    fileOwned = false,
-    supervised = false,
-  ) => ({
+  const configuration = (fileOwned = false, supervised = false) => ({
     app: { baseUrl: 'http://127.0.0.1:3000' },
     permission: { enabled: true },
     ansible: {
       portal: {
-        settings: { enabled: true, pah: { enabled: pah } },
+        settings: { enabled: true },
         onboarding: { localDev: supervised },
       },
       ...(fileOwned && { rhaap: { baseUrl: 'https://operator.example.test' } }),
@@ -134,13 +130,20 @@ it('applies both contributors across restarts and filters PAH when disabled', as
           : AuthorizeResult.DENY,
     })),
   );
-  const start = async (pah: boolean, fileOwned = false, supervised = false) => {
-    const boot = await loadPortalBoot(
+  const start = async (
+    includeContent: boolean,
+    fileOwned = false,
+    supervised = false,
+  ) => {
+    const boot = await loadBoot(
       StaticConfigSource.create({
         context: 'operator.yaml',
-        data: configuration(pah, fileOwned, supervised),
+        data: configuration(fileOwned, supervised),
       }),
       logger,
+      includeContent
+        ? registration
+        : { ...registration, owners: [aapSettingsOwner] },
     );
     const backend = await startTestBackend({
       features: [
@@ -168,7 +171,7 @@ it('applies both contributors across restarts and filters PAH when disabled', as
 
   try {
     await withSettingsDatabase(
-      new ConfigReader(configuration(true)),
+      new ConfigReader(configuration()),
       logger,
       async db => {
         await migrateSettings(db);
@@ -357,7 +360,7 @@ it('applies both contributors across restarts and filters PAH when disabled', as
     const reopened = await loadPortalBoot(
       StaticConfigSource.create({
         context: 'operator.yaml',
-        data: configuration(true),
+        data: configuration(),
       }),
       logger,
     );

@@ -39,7 +39,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
   private readonly sourceConfig: AnsibleGitContentsSourceConfig;
   private readonly logger: LoggerService;
   private readonly crawler: ScmCrawler;
-  private readonly scheduleFn: () => Promise<void>;
+  private readonly scheduleFn?: () => Promise<void>;
   private readonly sourceId: string;
   private connection?: EntityProviderConnection;
   private lastSyncTime: string | null = null;
@@ -137,11 +137,23 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     return providers;
   }
 
+  static async discoverSnapshot(
+    source: AnsibleGitContentsSourceConfig,
+    factory: ScmCrawlerFactory,
+    logger: LoggerService,
+    signal: AbortSignal,
+  ): Promise<Entity[]> {
+    const crawler = await factory.createCrawler(source, true);
+    const provider = new AnsibleGitContentsProvider(source, crawler, logger);
+    const snapshot = await provider.discoverCollections(signal, true);
+    return snapshot.entities;
+  }
+
   private constructor(
     sourceConfig: AnsibleGitContentsSourceConfig,
     crawler: ScmCrawler,
     logger: LoggerService,
-    taskRunner: SchedulerServiceTaskRunner,
+    taskRunner?: SchedulerServiceTaskRunner,
   ) {
     this.sourceConfig = sourceConfig;
     this.crawler = crawler;
@@ -150,7 +162,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
       target: this.getProviderName(),
     });
 
-    this.scheduleFn = this.createScheduleFn(taskRunner);
+    this.scheduleFn = taskRunner && this.createScheduleFn(taskRunner);
   }
 
   private createScheduleFn(
@@ -253,7 +265,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
 
   async connect(connection: EntityProviderConnection): Promise<void> {
     this.connection = connection;
-    await this.scheduleFn();
+    await this.scheduleFn?.();
   }
 
   async run(signal?: AbortSignal): Promise<boolean> {
@@ -270,9 +282,14 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     let success = true;
 
     try {
-      const { collectionCount, repositoryCount } =
-        await this.discoverAndSyncCollections(signal);
-      this.updateSyncMetrics(collectionCount, startTime, repositoryCount);
+      const { entities, repositoryCount } =
+        await this.discoverCollections(signal);
+      await this.applyFinalMutation(entities, repositoryCount);
+      this.updateSyncMetrics(
+        entities.length - repositoryCount,
+        startTime,
+        repositoryCount,
+      );
     } catch (e: unknown) {
       success = false;
       this.handleSyncError(e);
@@ -283,9 +300,10 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     return success;
   }
 
-  private async discoverAndSyncCollections(
+  private async discoverCollections(
     signal?: AbortSignal,
-  ): Promise<{ collectionCount: number; repositoryCount: number }> {
+    snapshotOnly = false,
+  ): Promise<{ entities: Entity[]; repositoryCount: number }> {
     const allEntities: Entity[] = [];
     const seenCollectionKeys = new Set<string>();
     const repositoryData = new Map<
@@ -329,22 +347,25 @@ export class AnsibleGitContentsProvider implements EntityProvider {
         repositoryData,
         allEntities,
         signal,
+        snapshotOnly,
       );
     }
 
     stampLatestVersionAnnotations(allEntities);
 
-    const repositoryEntities = this.createRepositoryEntities(repositoryData);
+    const repositoryEntities = this.createRepositoryEntities(
+      repositoryData,
+      snapshotOnly,
+    );
     allEntities.push(...repositoryEntities);
 
     this.logger.info(
       `[${AnsibleGitContentsProvider.pluginLogName}]: Created ${repositoryEntities.length} repository entities`,
     );
 
-    await this.applyFinalMutation(allEntities, repositoryEntities.length);
-
+    signal?.throwIfAborted();
     return {
-      collectionCount: allEntities.length - repositoryEntities.length,
+      entities: allEntities,
       repositoryCount: repositoryEntities.length,
     };
   }
@@ -388,6 +409,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     >,
     allEntities: Entity[],
     signal?: AbortSignal,
+    snapshotOnly = false,
   ): Promise<void> {
     try {
       if (batchIndex === 0) {
@@ -425,8 +447,10 @@ export class AnsibleGitContentsProvider implements EntityProvider {
         galaxyFiles.length,
         batchIndex,
         allEntities,
+        snapshotOnly,
       );
     } catch (batchError) {
+      if (snapshotOnly) throw batchError;
       const batchErrorMessage =
         batchError instanceof Error ? batchError.message : String(batchError);
       this.logger.warn(
@@ -473,6 +497,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     totalGalaxyFiles: number,
     batchIndex: number,
     allEntities: Entity[],
+    snapshotOnly: boolean,
   ): Promise<void> {
     if (uniqueInBatch.length === 0) {
       this.logger.info(
@@ -483,8 +508,9 @@ export class AnsibleGitContentsProvider implements EntityProvider {
       return;
     }
 
-    const batchEntities = this.convertToEntities(uniqueInBatch);
+    const batchEntities = this.convertToEntities(uniqueInBatch, snapshotOnly);
     allEntities.push(...batchEntities);
+    if (snapshotOnly) return;
 
     this.logger.info(
       `[${AnsibleGitContentsProvider.pluginLogName}]: Batch ${
@@ -618,7 +644,10 @@ export class AnsibleGitContentsProvider implements EntityProvider {
     return unique;
   }
 
-  private convertToEntities(galaxyFiles: DiscoveredGalaxyFile[]): Entity[] {
+  private convertToEntities(
+    galaxyFiles: DiscoveredGalaxyFile[],
+    snapshotOnly: boolean,
+  ): Entity[] {
     const entities: Entity[] = [];
 
     for (const galaxyFile of galaxyFiles) {
@@ -637,6 +666,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
 
         entities.push(entity);
       } catch (e) {
+        if (snapshotOnly) throw e;
         this.logger.warn(
           `[${AnsibleGitContentsProvider.pluginLogName}]: Failed to convert collection ${galaxyFile.metadata.namespace}.${galaxyFile.metadata.name}: ${e}`,
         );
@@ -655,6 +685,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
         collectionEntityNames: string[];
       }
     >,
+    snapshotOnly: boolean,
   ): Entity[] {
     const entities: Entity[] = [];
 
@@ -668,6 +699,7 @@ export class AnsibleGitContentsProvider implements EntityProvider {
         });
         entities.push(entity);
       } catch (e) {
+        if (snapshotOnly) throw e;
         this.logger.warn(
           `[${AnsibleGitContentsProvider.pluginLogName}]: Failed to create repository entity for ${repo.fullPath}: ${e}`,
         );
