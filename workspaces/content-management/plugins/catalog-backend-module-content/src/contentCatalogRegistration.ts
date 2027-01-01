@@ -22,6 +22,7 @@ import type {
 } from './contentProviderContracts';
 
 import { PAHCollectionProvider } from './providers/PAHCollectionProvider';
+import { livePahEnabled } from './pah/config';
 import { AnsibleGitContentsProvider } from './providers/AnsibleGitContentsProvider';
 
 export const contentCatalogRegistration: ContentCatalogRegistration = {
@@ -29,14 +30,16 @@ export const contentCatalogRegistration: ContentCatalogRegistration = {
     ctx: ContentCatalogProviderInitContext,
   ): Promise<ContentCatalogProviders> {
     const { config, logger, scheduler } = ctx;
-    const pahCollectionProviders = PAHCollectionProvider.fromConfig(
-      config,
-      new PAHClient({ rootConfig: config, logger }),
-      {
-        logger,
-        scheduler,
-      },
-    );
+    const pahCollectionProviders = livePahEnabled(config)
+      ? []
+      : PAHCollectionProvider.fromConfig(
+          config,
+          new PAHClient({ rootConfig: config, logger }),
+          {
+            logger,
+            scheduler,
+          },
+        );
     const ansibleGitContentsProviders =
       await AnsibleGitContentsProvider.fromConfig(config, {
         logger,

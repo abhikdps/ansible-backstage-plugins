@@ -35,6 +35,7 @@ export interface ContentPahCollectionProvider extends EntityProvider {
   getCurrentCollectionsCount(): number;
   getCollectionsDelta(): number;
   getTaskId(): string | undefined;
+  triggerLiveSync?(): Promise<void>;
   runFullSync?(): Promise<void>;
 }
 

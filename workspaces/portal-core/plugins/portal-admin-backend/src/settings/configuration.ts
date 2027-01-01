@@ -8,11 +8,13 @@ import type {
 import {
   portalSettingsReadPermission,
   portalSettingsUpdatePermission,
+  type AdminSettingsState,
   type SetupSettingField,
 } from '@ansible/portal-extension-common';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { InvalidSetupSettings, type Values } from '@ansible/portal-plugin-node';
 import type { AdminChange, createAdminChanges } from './adminChanges';
+import type { createLiveChanges } from './liveChanges';
 import type { settingsOwners } from './owners';
 import { SettingsConflict } from './store';
 import { rolloutRestart } from './rolloutStatus';
@@ -90,6 +92,7 @@ function portableValue(
 export function mountConfiguration(options: {
   router: Router;
   changes: ReturnType<typeof createAdminChanges>;
+  live: ReturnType<typeof createLiveChanges>;
   owners: Owners;
   config: Config;
   httpAuth: HttpAuthService;
@@ -100,6 +103,7 @@ export function mountConfiguration(options: {
   const {
     router,
     changes,
+    live,
     owners,
     config,
     httpAuth,
@@ -133,11 +137,19 @@ export function mountConfiguration(options: {
       effective: owners.effective,
       field: owners.field,
     });
-    const contract = binding.headless!;
     const saved = document.setupContributions?.[binding.settings.id];
     const incompatible =
       saved &&
       saved.version !== owners.sections.get(binding.settings.id)?.version;
+    return portable(binding, state, Boolean(incompatible));
+  }
+
+  function portable(
+    binding: Binding,
+    state: Pick<AdminSettingsState, 'values' | 'fields'>,
+    incompatible = false,
+  ) {
+    const contract = binding.headless!;
     const input = contract.readValues?.(state.values) ?? state.values;
     const schema = binding.settings.schema.properties as Record<
       string,
@@ -150,7 +162,7 @@ export function mountConfiguration(options: {
       if (field)
         fields[name] = {
           source: field.source,
-          locked: field.locked || Boolean(incompatible),
+          locked: field.locked || incompatible,
         };
       const value = portableValue(schema[name], input[name]);
       if (value !== undefined) values[name] = value;
@@ -280,9 +292,12 @@ export function mountConfiguration(options: {
         const sectionVersions: Record<string, number> = {};
         for (const id of ids) {
           const binding = bindingFor(id);
-          const state = read(binding, snapshot.document);
+          const runtime = binding.live ? await live.load(binding) : undefined;
+          const state = runtime
+            ? portable(binding, live.state(binding, runtime))
+            : read(binding, snapshot.document);
           if (action === 'inspect') {
-            sections[id] = state;
+            sections[id] = { ...state, ...(runtime && { live: runtime.live }) };
           } else {
             const values = Object.fromEntries(
               Object.entries(state.values).filter(
@@ -330,6 +345,89 @@ export function mountConfiguration(options: {
         ids.some(id => !allowed.includes(id))
       ) {
         response.sendStatus(403);
+        return;
+      }
+      const bindings = ids.map(bindingFor);
+      const runtimeBinding = bindings.find(binding => binding.live);
+      if (runtimeBinding) {
+        if (ids.length !== 1)
+          throw new InvalidSetupSettings(
+            'Apply each live settings section separately from other sections.',
+          );
+        if (action === 'clear' || Object.keys(secrets).length)
+          throw new InvalidSetupSettings(
+            'This live section accepts portable settings only.',
+          );
+        const id = ids[0];
+        const contract = runtimeBinding.headless!;
+        if ((input.versions[id] ?? 1) !== (contract.version ?? 1))
+          throw new InvalidSetupSettings('Unsupported owner settings version.');
+        const patch = record(input.sections[id]);
+        keysOnly(patch, [...contract.fields]);
+        if (action !== 'plan' && typeof body.expectedRevision !== 'string')
+          throw new SettingsConflict(
+            'Obtain a live settings plan before saving.',
+          );
+        const snapshot = await live.load(runtimeBinding);
+        const current = portable(
+          runtimeBinding,
+          live.state(runtimeBinding, snapshot),
+        );
+        const effective = Object.fromEntries(
+          Object.entries(patch).filter(([name, value]) => {
+            if (!current.fields[name] || current.fields[name].locked)
+              throw new InvalidSetupSettings(
+                'One or more submitted settings are locked.',
+              );
+            return !isDeepStrictEqual(current.values[name], value);
+          }),
+        );
+        const prepared = await live.prepare(
+          runtimeBinding,
+          snapshot,
+          effective,
+          body.expectedRevision,
+        );
+        if (action === 'plan') {
+          const after = portable(
+            runtimeBinding,
+            live.state(runtimeBinding, {
+              ...snapshot,
+              values: prepared.values,
+            }),
+          );
+          response.json({
+            expectedRevision: prepared.revision,
+            mode: prepared.mode,
+            changes: prepared.changed
+              ? [
+                  {
+                    section: id,
+                    fields: Object.fromEntries(
+                      Object.keys(effective).map(name => [
+                        name,
+                        {
+                          before: current.values[name],
+                          after: after.values[name],
+                        },
+                      ]),
+                    ),
+                  },
+                ]
+              : [],
+          });
+          return;
+        }
+        response.json({
+          ...(await live.save(
+            runtimeBinding,
+            snapshot,
+            prepared,
+            actor,
+            body.restartConfirmed === true,
+          )),
+          mode: prepared.mode,
+        });
         return;
       }
       const snapshot = await changes.load();

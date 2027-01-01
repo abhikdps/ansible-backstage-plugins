@@ -68,7 +68,12 @@ yarn start:fresh --base-config ./app-config.wizard.yaml
 - For PAH, set `ansible.portal.settings.pah.enabled: true` and remove the
   `pahCollections.repositories` list from the active content root to let the
   wizard own it. Remove its `enabled` or `schedule` values if you also want to
-  delegate those controls.
+  delegate those controls. Set `ansible.portal.settings.pah.live: true` in the
+  base config to apply repository edits without a Portal restart. When the
+  catalog uses in-memory SQLite, the launcher provisions `catalog.sqlite` in
+  the private profile at creation or on the next `--resume`. Existing setup
+  revisions and any configured persistent catalog storage carry over. The
+  catalog repopulates from its sources on sync when it gets a new database.
 - For Git, keep the deployment's `integrations.github` and `integrations.gitlab`
   connections. Unset `sync.ansibleGitContents.providers` to let the wizard
   choose sources from those connections. Unset `enabled` and `schedule` to

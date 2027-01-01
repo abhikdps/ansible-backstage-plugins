@@ -6,6 +6,12 @@ import {
 
 import type { Config } from '@backstage/config';
 
+export const livePahPath = '/internal/portal-settings/pah';
+
+export function livePahEnabled(config: Config) {
+  return config.getOptionalBoolean('ansible.portal.settings.pah.live') === true;
+}
+
 export type PAHRepositoryConfig = {
   name: string;
   schedule: SchedulerServiceTaskScheduleDefinition | undefined;

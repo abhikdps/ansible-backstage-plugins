@@ -69,6 +69,7 @@ export interface ContentRouterOptions {
   config: Config;
   scheduler: SchedulerService;
   pahCollectionProviders: ContentPahCollectionProvider[];
+  getLivePahProviders?(): Promise<ContentPahCollectionProvider[]>;
   ansibleGitContentsProviders?: ContentAnsibleGitContentsProvider[];
   httpAuth: HttpAuthService;
   userInfo: UserInfoService;
@@ -143,7 +144,15 @@ export function createRouter(
   } = options;
   const includeContent = slice !== 'ee';
   const includeEe = true;
-  const buildContentSyncStatusPayload = () => getContentSyncStatus(options);
+  const currentPah = async () =>
+    options.getLivePahProviders
+      ? options.getLivePahProviders()
+      : pahCollectionProviders;
+  const buildContentSyncStatusPayload = async () =>
+    getContentSyncStatus({
+      ...options,
+      pahCollectionProviders: await currentPah(),
+    });
 
   // eslint-disable-next-line new-cap
   const router = Router();
@@ -151,12 +160,6 @@ export function createRouter(
 
   // Note: Don't apply express.json() globally to avoid conflicts with catalog backend.
   // Apply it only to specific routes that need JSON body parsing (e.g. POST handlers).
-
-  // 1:1 mapping repository name -> PAHCollectionProvider (built once at router creation)
-  const _PAH_PROVIDERS = new Map<string, ContentPahCollectionProvider>();
-  for (const provider of pahCollectionProviders) {
-    _PAH_PROVIDERS.set(provider.getPahRepositoryName(), provider);
-  }
 
   const _GIT_CONTENTS_PROVIDERS = new Map<
     string,
@@ -189,7 +192,7 @@ export function createRouter(
     router.get(
       '/ansible/sync/status/content',
       syncStatusPermissionMiddleware,
-      (_request, response) => {
+      async (_request, response) => {
         const perms = response.locals.permissions as Record<string, boolean>;
         if (!perms[catalogEntityReadPermission.name]) {
           response
@@ -197,7 +200,9 @@ export function createRouter(
             .json({ error: 'Forbidden: insufficient permissions' });
           return;
         }
-        response.status(200).json({ content: buildContentSyncStatusPayload() });
+        response
+          .status(200)
+          .json({ content: await buildContentSyncStatusPayload() });
       },
     );
   }
@@ -207,7 +212,7 @@ export function createRouter(
     router.get(
       '/ansible/sync/status',
       syncStatusPermissionMiddleware,
-      (request, response) => {
+      async (request, response) => {
         const perms = response.locals.permissions as Record<string, boolean>;
         if (!perms[catalogEntityReadPermission.name]) {
           response
@@ -235,7 +240,7 @@ export function createRouter(
             if (Object.keys(aapStatus).length) result.aap = aapStatus;
           }
           if (ansibleContents || noQueryParams) {
-            result.content = buildContentSyncStatusPayload();
+            result.content = await buildContentSyncStatusPayload();
           }
           response.status(200).json(result);
         } catch (error) {
@@ -313,10 +318,16 @@ export function createRouter(
             );
         }
 
+        const activePah = await currentPah();
         const { providersToRun, invalidRepositories } = resolveProvidersToRun(
           repositoryNames,
-          _PAH_PROVIDERS,
-          pahCollectionProviders,
+          new Map(
+            activePah.map(provider => [
+              provider.getPahRepositoryName(),
+              provider,
+            ]),
+          ),
+          activePah,
         );
 
         logger.info(
@@ -340,7 +351,7 @@ export function createRouter(
             const providerName = provider.getProviderName();
             const taskId = provider.getTaskId();
 
-            if (!taskId) {
+            if (!taskId && !provider.triggerLiveSync) {
               logger.error(
                 `Cannot trigger sync for ${repositoryName}: provider not yet initialized`,
               );
@@ -356,7 +367,8 @@ export function createRouter(
             }
 
             try {
-              await scheduler.triggerTask(taskId);
+              if (provider.triggerLiveSync) await provider.triggerLiveSync();
+              else if (taskId) await scheduler.triggerTask(taskId);
             } catch (err) {
               if (err instanceof ConflictError) {
                 logger.info(
@@ -391,7 +403,7 @@ export function createRouter(
         };
 
         const emptyRequest =
-          repositoryNames.length === 0 && pahCollectionProviders.length === 0;
+          repositoryNames.length === 0 && activePah.length === 0;
 
         const statusCode = getSyncResponseStatusCode({ results, emptyRequest });
 

@@ -9,6 +9,8 @@ import {
   type AdminSettingsState,
 } from '@ansible/portal-extension-common';
 import type {
+  AuthService,
+  DiscoveryService,
   HttpAuthService,
   HttpRouterService,
   LoggerService,
@@ -20,6 +22,7 @@ import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import express, { type ErrorRequestHandler } from 'express';
 import { createAdminChanges } from './adminChanges';
 import { mountConfiguration } from './configuration';
+import { createLiveChanges } from './liveChanges';
 import { settingsKey } from './crypto';
 import type { RolloutTarget } from './rolloutStore';
 import { rolloutRestart } from './rolloutStatus';
@@ -32,6 +35,8 @@ export function mountAdminSettings(options: {
   db: SettingsDb;
   router: HttpRouterService;
   httpAuth: HttpAuthService;
+  auth: AuthService;
+  discovery: DiscoveryService;
   permissions: PermissionsService;
   registry: PermissionsRegistryService;
   operatorSources: ConfigSourceData[];
@@ -80,9 +85,15 @@ export function mountAdminSettings(options: {
     deployment: options.deployment,
     readSignInReady: options.readSignInReady,
   });
+  const live = createLiveChanges({
+    auth: options.auth,
+    discovery: options.discovery,
+    owners,
+  });
   mountConfiguration({
     router: api,
     changes,
+    live,
     owners,
     httpAuth,
     permissions,
@@ -145,6 +156,27 @@ export function mountAdminSettings(options: {
             'Supply a revision and at least one changed setting.',
           );
         }
+        if (section.live) {
+          const snapshot = await live.load(section);
+          const prepared = await live.prepare(
+            section,
+            snapshot,
+            patch,
+            expectedRevision,
+          );
+          response.json(
+            preview
+              ? { mode: prepared.mode }
+              : await live.save(
+                  section,
+                  snapshot,
+                  prepared,
+                  credentials.principal.userEntityRef,
+                  restartConfirmed === true,
+                ),
+          );
+          return;
+        }
         const snapshot = await changes.load();
         if (
           (snapshot.state.selected_revision ?? fileBaselineRevision) !==
@@ -170,6 +202,17 @@ export function mountAdminSettings(options: {
           ...saved,
           revision: saved.revision ?? fileBaselineRevision,
         });
+        return;
+      }
+      if (section.live) {
+        const snapshot = await live.load(section);
+        response.json({
+          ...live.state(section, snapshot),
+          revision: snapshot.live.desiredVersion,
+          pendingRestart: false,
+          canEdit: edit.result === AuthorizeResult.ALLOW,
+          supportsApplyPreview: true,
+        } satisfies AdminSettingsState);
         return;
       }
       const { state, document, restart: local, rollout } = await changes.load();

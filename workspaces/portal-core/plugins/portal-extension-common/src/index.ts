@@ -57,6 +57,7 @@ export {
 } from './adminSettings';
 export type {
   AdminSettingsApply,
+  AdminSettingsLive,
   AdminSettingsRestart,
   AdminSettingsState,
   AdminSettingsSaved,

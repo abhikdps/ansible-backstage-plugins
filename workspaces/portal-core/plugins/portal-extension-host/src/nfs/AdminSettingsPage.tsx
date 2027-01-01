@@ -208,6 +208,33 @@ function SettingsSection({
     void load();
   }, [load]);
 
+  const liveRevision = state?.live?.desiredVersion;
+  useEffect(() => {
+    if (!liveRevision) return undefined;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const status = await call<AdminSettingsState>(settings.getOperationId);
+        if (!stopped && status.revision === liveRevision) {
+          setState(current =>
+            current?.revision === liveRevision
+              ? { ...current, live: status.live }
+              : current,
+          );
+        }
+      } catch {
+        // Keep the editor open if a live status request briefly fails.
+      }
+      if (!stopped) timer = setTimeout(poll, 2000);
+    }
+    timer = setTimeout(poll, 2000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [call, liveRevision, settings.getOperationId]);
+
   useEffect(() => {
     if (!restartRequested) return undefined;
     const controller = new AbortController();
@@ -324,6 +351,29 @@ function SettingsSection({
         {!error && !state && <SettingsLoading />}
         {!error && state && (
           <>
+            {state.live && (
+              <div role="status">
+                <Text>
+                  {
+                    {
+                      saved: 'Saved. Waiting to apply.',
+                      applying: 'Applying settings.',
+                      active: 'Settings are active.',
+                      failed: 'Settings could not be applied. Retrying.',
+                    }[state.live.state]
+                  }
+                </Text>
+                {!!state.live.sync?.length && (
+                  <ul aria-label="Source sync status">
+                    {state.live.sync.map(source => (
+                      <li key={source.id}>
+                        {source.id}: {source.outcome}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {!restartRequested && outcome === 'applied' && (
               <Alert
                 status="success"

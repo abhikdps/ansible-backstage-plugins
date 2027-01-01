@@ -10,8 +10,10 @@ import {
 } from '@backstage/plugin-catalog-node';
 import type { Config } from '@backstage/config';
 
-import { pahCollectionParser } from './ansible-collections/entityParser';
-import { stampLatestVersionAnnotations } from './versionUtils';
+import {
+  fetchPahCollectionEntities,
+  pahProviderName,
+} from '../pah/collectionEntities';
 import {
   readPahProviderConfigs,
   type PAHProviderConfig,
@@ -19,7 +21,6 @@ import {
 } from '../pah/config';
 import { InputError, isError } from '@backstage/errors';
 import type { PAHService } from '../pah/PAHClient';
-import { Entity } from '@backstage/catalog-model';
 
 export class PAHCollectionProvider implements EntityProvider {
   private readonly env: string;
@@ -122,7 +123,7 @@ export class PAHCollectionProvider implements EntityProvider {
   }
 
   getProviderName(): string {
-    return `PAHCollectionProvider:${this.env}:${this.pahRepositoryName}`;
+    return pahProviderName(this.env, this.pahRepositoryName);
   }
 
   getTaskId(): string | undefined {
@@ -250,40 +251,20 @@ export class PAHCollectionProvider implements EntityProvider {
         }`,
       );
 
-      let collectionsCount = 0;
-      const entities: Entity[] = [];
-
-      const collections =
-        await this.ansibleServiceRef.syncCollectionsByRepositories(
-          [this.pahRepositoryName],
-          100,
-          signal,
-        );
-      this.logger.info(
-        `[${this.getProviderName()}]: Fetched ${
-          collections.length
-        } collections from repository: ${this.pahRepositoryName}`,
+      const entities = await fetchPahCollectionEntities(
+        this.ansibleServiceRef,
+        this.baseUrl,
+        this.env,
+        this.pahRepositoryName,
+        signal,
       );
-
       if (signal?.aborted) {
         this.logger.info(
           `[${this.getProviderName()}]: Sync aborted after fetching collections, skipping catalog mutation`,
         );
         return { success: false, collectionsCount: 0 };
       }
-
-      for (const collection of collections) {
-        entities.push(
-          pahCollectionParser({
-            baseUrl: this.baseUrl,
-            collection,
-            sourceId: this.getSourceId(),
-          }),
-        );
-        collectionsCount++;
-      }
-
-      stampLatestVersionAnnotations(entities);
+      const collectionsCount = entities.length;
 
       await this.connection.applyMutation({
         type: 'full',

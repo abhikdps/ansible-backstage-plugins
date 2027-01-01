@@ -15,6 +15,10 @@ import { catalogModelExtensionPoint } from '@backstage/plugin-catalog-node/alpha
 import { portalCatalogStatusSourcesServiceRef } from '@ansible/portal-plugin-node';
 import { contentCatalogRegistration } from './contentCatalogRegistration';
 import { createRouter, getContentSyncStatus } from './router';
+import { livePahEnabled } from './pah/config';
+import { createLivePah } from './pah/liveService';
+import { createLivePahRouter } from './pah/liveRouter';
+import { ensurePahMode } from './pah/liveStore';
 
 export function createContentCatalogModule(
   slice: 'content' | 'content-contributor',
@@ -28,6 +32,8 @@ export function createContentCatalogModule(
           logger: coreServices.logger,
           config: coreServices.rootConfig,
           scheduler: coreServices.scheduler,
+          database: coreServices.database,
+          lifecycle: coreServices.rootLifecycle,
           catalogProcessing: catalogProcessingExtensionPoint,
           catalogModel: catalogModelExtensionPoint,
           httpRouter: coreServices.httpRouter,
@@ -42,6 +48,8 @@ export function createContentCatalogModule(
           logger,
           config,
           scheduler,
+          database,
+          lifecycle,
           catalogProcessing,
           catalogModel,
           httpRouter,
@@ -50,6 +58,8 @@ export function createContentCatalogModule(
           ...services
         }) {
           assertContentCatalogEntryAllowed(slice);
+          const useLivePah = livePahEnabled(config);
+          await ensurePahMode(database, useLivePah);
           const providers = await runWithCatalogProvidersConfigRoot(
             CATALOG_PROVIDERS_CONTENT,
             () =>
@@ -59,7 +69,17 @@ export function createContentCatalogModule(
                 scheduler,
               }),
           );
+          const livePah = useLivePah
+            ? await createLivePah({
+                config,
+                database,
+                lifecycle,
+                logger,
+                scheduler,
+              })
+            : undefined;
           const all = [
+            ...(livePah?.entityProviders ?? []),
             ...providers.pahCollectionProviders,
             ...providers.ansibleGitContentsProviders,
           ];
@@ -81,7 +101,13 @@ export function createContentCatalogModule(
             id: 'content.catalog-sync',
             source: {
               isReady: () => ready,
-              getStatus: () => getContentSyncStatus(providers),
+              getStatus: () =>
+                getContentSyncStatus({
+                  ...providers,
+                  pahCollectionProviders:
+                    livePah?.cachedProviders() ??
+                    providers.pahCollectionProviders,
+                }),
             },
           });
           const externalAccessConfig = config
@@ -104,6 +130,7 @@ export function createContentCatalogModule(
               scheduler,
               ...services,
               ...providers,
+              getLivePahProviders: livePah?.providers,
               catalogClient: new CatalogClient({ discoveryApi: discovery }),
               allowedExternalAccessSubjects:
                 allowedExternalAccessSubjects.length
@@ -111,6 +138,14 @@ export function createContentCatalogModule(
                   : undefined,
             })) as any,
           );
+          if (livePah) {
+            httpRouter.use(
+              createLivePahRouter(
+                livePah,
+                services.httpAuth,
+              ) as unknown as Parameters<typeof httpRouter.use>[0],
+            );
+          }
           ready = true;
         },
       });

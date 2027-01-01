@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
+const { ConfigSources, FileConfigSource } = require('@backstage/config-loader');
 
 const repo = path.resolve(__dirname, '..');
 const host = '127.0.0.1';
@@ -41,12 +42,21 @@ const writePrivate = (file, data) =>
 const writeJson = (file, data) =>
   writePrivate(file, `${JSON.stringify(data, null, 2)}\n`);
 
-async function profileAuthDatabase(directory) {
-  const filename = 'auth.sqlite';
+async function profileSqliteDatabase(directory, filename) {
   await writePrivate(path.join(directory, filename), '').catch(error => {
     if (error.code !== 'EEXIST') throw error;
   });
   return { connection: { directory, filename } };
+}
+
+async function replaceProfileConfig(file, config) {
+  const replacement = `${file}.${randomBytes(6).toString('hex')}`;
+  try {
+    await writeJson(replacement, config);
+    await fs.rename(replacement, file);
+  } finally {
+    await fs.rm(replacement, { force: true });
+  }
 }
 
 async function createProfile(appPort, backendPort, baseConfig) {
@@ -79,7 +89,7 @@ async function createProfile(appPort, backendPort, baseConfig) {
           'portal-admin': {
             connection: { directory, filename: 'portal-admin.sqlite' },
           },
-          auth: await profileAuthDatabase(directory),
+          auth: await profileSqliteDatabase(directory, 'auth.sqlite'),
         },
       },
     },
@@ -133,7 +143,7 @@ async function resumeProfile(location) {
   let changed = false;
   const databases = (config.backend.database.plugin ??= {});
   if (databases.auth === undefined) {
-    databases.auth = await profileAuthDatabase(directory);
+    databases.auth = await profileSqliteDatabase(directory, 'auth.sqlite');
     changed = true;
   }
   // Remove the exact discovery override written by the original launcher.
@@ -145,15 +155,7 @@ async function resumeProfile(location) {
     delete config.app.packages;
     changed = true;
   }
-  if (changed) {
-    const replacement = `${configFile}.${randomBytes(6).toString('hex')}`;
-    try {
-      await writeJson(replacement, config);
-      await fs.rename(replacement, configFile);
-    } finally {
-      await fs.rm(replacement, { force: true });
-    }
-  }
+  if (changed) await replaceProfileConfig(configFile, config);
   return { ...profile, directory };
 }
 
@@ -211,6 +213,59 @@ function profileConfigs(profile) {
     profile.baseConfig ?? path.join(repo, 'app-config.yaml'),
     path.join(profile.directory, 'app-config.json'),
   ];
+}
+
+async function provisionLivePahCatalog(profile) {
+  const files = profileConfigs(profile);
+  const effective = await ConfigSources.toConfig(
+    ConfigSources.merge(
+      files.map(file => FileConfigSource.create({ path: file, watch: false })),
+    ),
+  );
+  effective.close();
+  if (effective.getOptionalBoolean('ansible.portal.settings.pah.live') !== true)
+    return;
+
+  const database = effective.getConfig('backend.database');
+  const baseClient = database.getString('client');
+  const client =
+    database.getOptionalString('plugin.catalog.client') ?? baseClient;
+  if (!['better-sqlite3', 'sqlite3'].includes(client)) return;
+
+  // Backstage inherits the base SQLite connection when the driver is the same.
+  const filename = connection =>
+    typeof connection === 'string' ? connection : connection?.filename;
+  const catalogFile = filename(
+    database.getOptional('plugin.catalog.connection'),
+  );
+  const inheritedFile =
+    client === baseClient
+      ? filename(database.getOptional('connection'))
+      : undefined;
+  const configuredFile = catalogFile ?? inheritedFile;
+  const usesMemory =
+    typeof configuredFile === 'string' &&
+    (!configuredFile ||
+      configuredFile.includes(':memory:') ||
+      /[?&]mode=memory(?:&|$)/.test(configuredFile));
+  if (!usesMemory) return;
+
+  const configFile = files[1];
+  const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  const databases = (config.backend.database.plugin ??= {});
+  const { connection } = await profileSqliteDatabase(
+    profile.directory,
+    'catalog.sqlite',
+  );
+  const existingConnection = databases.catalog?.connection;
+  databases.catalog = {
+    ...databases.catalog,
+    connection: {
+      ...(typeof existingConnection === 'object' && existingConnection),
+      ...connection,
+    },
+  };
+  await replaceProfileConfig(configFile, config);
 }
 
 function signalGroup(pid, signal) {
@@ -499,6 +554,7 @@ async function main() {
       );
   console.log(`Local profile: ${profile.directory}`);
   try {
+    await provisionLivePahCatalog(profile);
     const backendRequire = createRequire(
       path.join(repo, 'workspaces/portal-core/packages/backend/package.json'),
     );
@@ -524,7 +580,11 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { provisionLivePahCatalog };

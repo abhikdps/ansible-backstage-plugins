@@ -41,7 +41,9 @@ export function PahSettingsEditor({ state, save }: AdminSettingsEditorProps) {
               !edited.some(repository => repository.name === previous.name),
           );
         if (patch.enabled === false || removed)
-          return 'After restart, retired sources stop syncing and their catalog entries follow the deployment’s orphan policy.';
+          return state.live
+            ? 'Removed sources stop syncing when the change applies. Portal cleans up their catalog contributions.'
+            : 'After restart, retired sources stop syncing and their catalog entries follow the deployment’s orphan policy.';
         return undefined;
       }}
     />

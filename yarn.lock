@@ -383,6 +383,7 @@ __metadata:
     "@types/express": "npm:^5.0.3"
     "@types/jest": "npm:^29.5.14"
     "@types/supertest": "npm:^6.0.3"
+    cron: "npm:^3.0.0"
     express: "npm:^5.1.0"
     express-promise-router: "npm:^4.1.1"
     jest: "npm:^29.7.0"

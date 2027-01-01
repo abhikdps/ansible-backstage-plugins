@@ -1,6 +1,7 @@
 import type { Config } from '@backstage/config';
 import type {
   AdminSettingsApply,
+  AdminSettingsLive,
   AdminSettingsState,
   SettingsContribution,
   SetupActionResult,
@@ -262,6 +263,7 @@ export interface SetupDraftContext {
 
 export interface SettingsAdminBinding {
   settings: SettingsContribution;
+  live?: LiveSettingsBinding;
   /** Explicit server-side opt-in to the versioned settings API. */
   headless?: {
     version?: number;
@@ -287,6 +289,20 @@ export interface SettingsAdminBinding {
     updated: SettingsRevision,
     patch: Values,
   ) => Promise<AdminSettingsApply>;
+}
+
+/** Connect a settings section to a trusted plugin's durable runtime store. */
+export interface LiveSettingsBinding {
+  pluginId: string;
+  path: string;
+  /** Read and write only this owner's fields. The startup document stays private. */
+  readDocument(values: Values): SettingsRevision;
+  writeDocument(document: SettingsRevision): Values;
+}
+
+export interface LiveSettingsSnapshot {
+  values: Values;
+  live: AdminSettingsLive;
 }
 
 export interface SettingsAdminContext {

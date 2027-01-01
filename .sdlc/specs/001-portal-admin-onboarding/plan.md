@@ -493,6 +493,14 @@ Keep the Phase 8 CLI contract for startup settings. Add opt-in live `plan`, `app
 
 Run each source slice through fresh setup and migration on a persistent local profile, then through a settings save on stock RHDH 2.1.1 with PostgreSQL and dynamic plugins. Confirm the backend process stays up, the real consumer observes the intended state, and a later deployment restart reloads the live version. In PostgreSQL, test concurrent workers, lease takeover, duplicate work, and remove or re-add during an in-flight sync. Verify catalog identity and orphan behavior before each cutover. Keep the source opt-in until its gates pass.
 
+### Live PAH opt-in and local verification
+
+Set `ansible.portal.settings.pah.live: true` in deployment configuration to enable the live runtime. Enable the existing `ansible.portal.settings.pah.enabled` contributor to edit the repositories in Portal Settings. Finish any pending startup PAH edits before enabling the runtime. For in-memory SQLite profiles, `yarn start:fresh` provisions a private `catalog.sqlite` at creation or on resume. RHDH uses the deployment's persistent PostgreSQL catalog database. Live PAH uses global scheduling scope. The first boot with live PAH seeds the catalog-scoped store and preserves the existing provider IDs. Later starts use the live version. Reverting to restart-based settings requires an operator migration so that a stale startup revision cannot restore retired sources.
+
+Local Chrome verification used an existing restart-based PAH profile, a persistent SQLite catalog and a PAH fixture. Enabling live PAH preserved the repository IDs and both inherited and explicit schedules. A BUI save changed the schedules and added a repository, whose initial sync populated the catalog without changing the backend PID or selected startup revision. During removal, a held PAH fetch finished after retirement and could not publish. The remaining repositories kept their entries. Restarting later preserved the new live version and the removal. Automated migration tests covered both the split and legacy provider roots.
+
+A fresh local wizard with the opt-in present seeded the live store on its first configured boot. The same migration and removal flows passed on stock RHDH 2.1.1 with PostgreSQL and dynamic plugins. A live CLI save applied while an AAP OAuth rollout was queued and left that rollout and the running container unchanged. A mixed startup and live apply was rejected before saving. A PostgreSQL test ran two workers against the same source, confirmed that only one could claim it, and verified that only the replacement worker could publish after lease takeover.
+
 ## Ownership and package boundaries
 
 Paths below are relative to `workspaces/`. The `portal-admin-backend` is the only new plugin package. It exports the bundled early reader and the deployment-side projection command for stock RHDH.

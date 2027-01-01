@@ -183,6 +183,8 @@ export interface Config {
     portal?: {
       settings?: {
         pah?: {
+          /** Enable live reconciliation for PAH repository settings. */
+          live?: boolean;
           /** Enable the PAH settings contributor.
            * @visibility frontend
            */

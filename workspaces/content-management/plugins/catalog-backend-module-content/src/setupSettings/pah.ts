@@ -22,7 +22,11 @@ import {
   type Values,
 } from '@ansible/portal-plugin-node';
 import { runWithCatalogProvidersConfigRoot } from '../catalogProviderConfig';
-import { activePahProviderId } from '../pah/config';
+import {
+  activePahProviderId,
+  livePahEnabled,
+  livePahPath,
+} from '../pah/config';
 
 type Repository = PahScheduleEdit | { name: string };
 
@@ -172,6 +176,17 @@ export function pahBinding(
 
   const admin: SettingsAdminBinding = {
     settings: pahRepositorySettings,
+    ...(livePahEnabled(config) && {
+      live: {
+        pluginId: 'catalog',
+        path: livePahPath,
+        readDocument: (values: Values) => ({
+          version: 2 as const,
+          ...storage.write(values),
+        }),
+        writeDocument: document => storage.read(document) ?? {},
+      },
+    }),
     headless: {
       fields: Object.keys(paths),
       readValues: values => ({
@@ -317,5 +332,18 @@ export function pahBinding(
     },
   };
 
-  return { setup, admin };
+  function seed(effective: Config) {
+    return Object.fromEntries(
+      Object.entries({
+        ...(effective.has(enabledPath) && { enabled: enabled(effective) }),
+        ...(effective.has(schedulePath) &&
+          scheduleValues(effective, schedulePath)),
+        ...(effective.has(repositoriesPath) && {
+          repositories: enteredRepositories(effective).map(explicitSchedule),
+        }),
+      }).filter(([key, value]) => value !== undefined && !isLocked(paths[key])),
+    );
+  }
+
+  return { setup, admin, seed };
 }
