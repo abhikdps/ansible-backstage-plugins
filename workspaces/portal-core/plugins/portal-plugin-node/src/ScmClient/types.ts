@@ -15,6 +15,7 @@ export interface DirectoryEntry {
 }
 
 export interface ScmClientConfig {
+  githubInstallation?: boolean;
   scmProvider: ScmProvider;
   host?: string;
   organization: string;

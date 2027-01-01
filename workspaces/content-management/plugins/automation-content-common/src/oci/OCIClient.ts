@@ -111,6 +111,7 @@ export type FetchLike = (
 ) => Promise<Response>;
 
 export interface OCIClientOptions {
+  signal?: AbortSignal;
   fetch?: FetchLike;
   /** Per-request timeout. */
   timeoutMs?: number;
@@ -285,7 +286,12 @@ export class OCIClient {
 
     this.fetchImpl = async (url, init) => {
       if (!this.allowInsecure) this.assertTransportAllowed(url);
-      return transport(url, init);
+      const signal = options.signal;
+      if (!signal) return transport(url, init);
+      return transport(url, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+      });
     };
 
     if (this.allowInsecure) {

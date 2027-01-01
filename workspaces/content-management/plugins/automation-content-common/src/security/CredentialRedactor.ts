@@ -511,8 +511,8 @@ export class CredentialRedactor {
  */
 export function redactorForConnections(
   connections: Iterable<RegistryConnection>,
+  redactor = new CredentialRedactor(),
 ): CredentialRedactor {
-  const redactor = new CredentialRedactor();
   for (const connection of connections) {
     const { auth, url } = connection;
 

@@ -60,6 +60,7 @@ describe('resolveGithubToken', () => {
     expect(result).toEqual({
       token: 'app-installation-token',
       apiBaseUrl: 'https://api.github.com',
+      installation: true,
     });
     expect(mockCredentialsProvider.getCredentials).toHaveBeenCalledWith({
       url: 'https://github.com/my-org',

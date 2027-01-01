@@ -52,12 +52,12 @@ function initialRow<T>({ schedule, fingerprint }: LiveSource<T>): LiveSyncRow {
   };
 }
 
-function nextDue(schedule: LiveSchedule, now: number) {
+export function nextLiveDue(schedule: LiveSchedule, now: number) {
   if (schedule.cron) return new CronTime(schedule.cron).sendAt().toMillis();
   return schedule.interval === null ? null : now + schedule.interval;
 }
 
-function snapshot(state: LiveSyncState): LiveSettingsSnapshot {
+export function liveSyncSnapshot(state: LiveSyncState): LiveSettingsSnapshot {
   const queued = state.applying ? 'applying' : 'saved';
   const activation = state.desired === state.active ? 'active' : queued;
   return {
@@ -69,7 +69,7 @@ function snapshot(state: LiveSyncState): LiveSettingsSnapshot {
       sync: Object.entries(state.rows).map(([id, row]) => ({
         id,
         outcome: row.lease ? 'syncing' : row.outcome,
-        finishedAt: row.finishedAt ?? row.failedAt,
+        finishedAt: row.outcome === 'failure' ? row.failedAt : row.finishedAt,
       })),
     },
   };
@@ -213,6 +213,7 @@ export async function createLiveCatalogSync<T>(
       if (!previous) {
         state.rows[name] = {
           ...initialRow(source),
+          due: Date.now(),
           entities: state.retained?.[name]?.entities,
         };
         delete state.retained?.[name];
@@ -223,7 +224,9 @@ export async function createLiveCatalogSync<T>(
         delete previous.lease;
       } else if (!isDeepStrictEqual(previous.schedule, schedule)) {
         previous.schedule = schedule;
-        previous.due = nextDue(schedule, Date.now());
+        if (previous.outcome !== 'pending' && !previous.lease) {
+          previous.due = nextLiveDue(schedule, Date.now());
+        }
       }
     }
     state.failure = false;
@@ -260,6 +263,9 @@ export async function createLiveCatalogSync<T>(
         if (!entities) {
           row.outcome = 'failure';
           row.failedAt = new Date().toISOString();
+          // A newly configured source should retry even if its normal interval is long.
+          if (!row.finishedAt && row.due !== null)
+            row.due = Math.min(row.due, Date.now() + 30_000);
           return;
         }
         row.entities = entities;
@@ -341,7 +347,7 @@ export async function createLiveCatalogSync<T>(
           const token = randomUUID();
           const { timeout } = row.schedule;
           row.lease = { token, expires: now + timeout + 5000 };
-          row.due = nextDue(row.schedule, now);
+          row.due = nextLiveDue(row.schedule, now);
           return { name, token, plan: desired.get(name)! };
         });
     });
@@ -368,18 +374,28 @@ export async function createLiveCatalogSync<T>(
   return {
     entityProviders,
     async read() {
-      return snapshot(await store.read());
+      return liveSyncSnapshot(await store.read());
     },
-    async save(expected: string, values: Values, actor: string) {
+    async save(
+      expected: string,
+      values: Values,
+      actor: string,
+      upstreamVersion?: string,
+    ) {
       const desired = desiredSources(values);
       return store.change(state => {
         if (state.desired !== expected)
           throw new ConflictError(`Stale ${label} settings.`);
-        if (!isDeepStrictEqual(state.values, values)) {
+        if (
+          upstreamVersion !== state.upstreamVersion ||
+          !isDeepStrictEqual(state.values, values)
+        ) {
           const prior = desiredSources(state.values);
           for (const [name, row] of Object.entries(state.rows)) {
             const next = desired.get(name);
             if (
+              (upstreamVersion !== undefined &&
+                upstreamVersion !== state.upstreamVersion) ||
               !next ||
               next.fingerprint !== prior.get(name)?.fingerprint ||
               !prior.has(name)
@@ -389,12 +405,13 @@ export async function createLiveCatalogSync<T>(
             }
           }
           state.values = values;
+          state.upstreamVersion = upstreamVersion;
           state.desired = randomUUID();
           state.actor = actor;
           state.failure = false;
           state.applying = false;
         }
-        return snapshot(state);
+        return liveSyncSnapshot(state);
       });
     },
     async providers() {

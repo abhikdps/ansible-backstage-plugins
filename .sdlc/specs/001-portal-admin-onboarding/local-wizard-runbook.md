@@ -146,12 +146,14 @@ restore the last revision with a verified AAP administrator sign-in.
 yarn start:fresh --resume /absolute/path/to/your/profile --restore-aap-sign-in
 ```
 
-The failed revision remains available for diagnosis. PAH and Git discovery
-appear under **Content Management** and support live Day 2 edits with a
-persistent catalog and global schedules. The launcher provisions a private
-`catalog.sqlite` when the local catalog uses in-memory SQLite. It reuses the
-same catalog file on resume, and saved setup revisions carry over. Explicit
-deployment values remain read-only. OCI registry edits still apply on restart.
+The failed revision remains available for diagnosis. PAH, Git discovery, and
+OCI registries appear under **Content Management** and support live Day 2 edits
+with global schedules and persistent storage. The launcher provisions private
+`catalog.sqlite` and `automation-content.sqlite` files when those databases use
+in-memory SQLite. It reuses the files on resume, and saved setup revisions carry
+over. Explicit deployment values remain read-only. Test OCI from an existing
+profile by saving an approved registry selection, then checking both the
+catalog and the execution-environment inventory as the source sync completes.
 
 ## Manual restart and preconfigured upgrade
 

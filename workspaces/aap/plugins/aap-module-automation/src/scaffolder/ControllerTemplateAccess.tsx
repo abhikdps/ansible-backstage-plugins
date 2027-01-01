@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useRef,
-  useState,
   type PropsWithChildren,
 } from 'react';
 import {
@@ -36,7 +35,6 @@ function ControllerTemplateAccess({ children }: Readonly<PropsWithChildren>) {
   const auth = useApiHolder().get(rhAapAuthApiRef);
   const discovery = useApi(discoveryApiRef);
   const fetchApi = useApi(fetchApiRef);
-  const [ready, setReady] = useState(false);
   const refreshRef = useRef<() => Promise<void>>();
   const refresh = useCallback(
     () => refreshRef.current?.() ?? Promise.resolve(),
@@ -45,7 +43,6 @@ function ControllerTemplateAccess({ children }: Readonly<PropsWithChildren>) {
 
   useEffect(() => {
     if (!auth) {
-      setReady(true);
       return undefined;
     }
     const aapAuth = auth;
@@ -97,7 +94,6 @@ function ControllerTemplateAccess({ children }: Readonly<PropsWithChildren>) {
         window.clearTimeout(timeout);
         if (controller === request) {
           pending = undefined;
-          if (!closed) setReady(true);
         }
       });
       return pending;
@@ -137,7 +133,6 @@ function ControllerTemplateAccess({ children }: Readonly<PropsWithChildren>) {
     };
   }, [auth, discovery, fetchApi]);
 
-  if (!ready) return <output>Loading template access…</output>;
   return (
     <ControllerTemplateAccessContext.Provider value={refresh}>
       {children}

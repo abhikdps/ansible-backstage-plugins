@@ -73,13 +73,27 @@ function displayNameFromProvider(p: ProviderStatus): string {
 }
 
 function providerFinishedRunSinceLastPoll(
-  prev: { lastSyncTime: string | null; syncInProgress: boolean } | undefined,
-  curr: { lastSyncTime: string | null; syncInProgress: boolean },
+  prev:
+    | {
+        lastSyncTime: string | null;
+        lastFailedSyncTime?: string | null;
+        syncInProgress: boolean;
+      }
+    | undefined,
+  curr: {
+    lastSyncTime: string | null;
+    lastFailedSyncTime?: string | null;
+    syncInProgress: boolean;
+  },
 ): boolean {
   if (curr.syncInProgress || !prev) {
     return false;
   }
-  return curr.lastSyncTime !== prev.lastSyncTime || prev.syncInProgress;
+  return (
+    curr.lastSyncTime !== prev.lastSyncTime ||
+    (curr.lastFailedSyncTime ?? null) !== (prev.lastFailedSyncTime ?? null) ||
+    prev.syncInProgress
+  );
 }
 
 /** Poll catalog sync status with instance-local tracking and a configurable notification sink. */
@@ -96,7 +110,11 @@ export class SyncPollingService {
   private readonly trackedSyncs: Map<string, TrackedSync> = new Map();
   private providerSyncSnapshot = new Map<
     string,
-    { lastSyncTime: string | null; syncInProgress: boolean }
+    {
+      lastSyncTime: string | null;
+      lastFailedSyncTime?: string | null;
+      syncInProgress: boolean;
+    }
   >();
   private providerSyncBaselineCaptured = false;
   private pollTimer: NodeJS.Timeout | null = null;
@@ -421,16 +439,20 @@ export class SyncPollingService {
       return;
     }
 
-    let anyFinished = false;
+    const sourceIds = new Set(providers.map(provider => provider.sourceId));
+    let anyFinished = [...this.providerSyncSnapshot.keys()].some(
+      id => !sourceIds.has(id),
+    );
     for (const p of providers) {
       if (trackedProvidersAtStart.has(p.sourceId)) {
         continue;
       }
       const prev = this.providerSyncSnapshot.get(p.sourceId);
-      if (!prev) {
-        continue;
-      }
-      if (providerFinishedRunSinceLastPoll(prev, p)) {
+      if (p.syncInProgress) continue;
+      if (
+        (!prev && (p.lastSyncTime || p.lastFailedSyncTime)) ||
+        providerFinishedRunSinceLastPoll(prev, p)
+      ) {
         this.showSyncOutcome(p, displayNameFromProvider(p), false);
         anyFinished = true;
       }
@@ -444,7 +466,11 @@ export class SyncPollingService {
     this.providerSyncSnapshot = new Map(
       providers.map(p => [
         p.sourceId,
-        { lastSyncTime: p.lastSyncTime, syncInProgress: p.syncInProgress },
+        {
+          lastSyncTime: p.lastSyncTime,
+          lastFailedSyncTime: p.lastFailedSyncTime,
+          syncInProgress: p.syncInProgress,
+        },
       ]),
     );
   }

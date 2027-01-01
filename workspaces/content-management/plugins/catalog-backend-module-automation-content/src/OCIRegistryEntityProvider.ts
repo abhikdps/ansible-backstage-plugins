@@ -149,6 +149,7 @@ export interface OCIRegistryEntityProviderOptions {
   contentTypes?: ContentTypeRegistry;
   /** Injected transport. Tests drive the provider against a mock registry with it. */
   fetch?: FetchLike;
+  signal?: AbortSignal;
   /**
    * Where this registry's credentials are redacted. Defaults to one built
    * from the connection, so a standalone provider still protects itself;
@@ -202,6 +203,7 @@ export class OCIRegistryEntityProvider implements EntityProvider {
     };
     this.client = new OCIClient(options.connection, {
       fetch: options.fetch,
+      signal: options.signal,
       logger: {
         debug: (msg: string) => this.log.debug(msg),
         warn: (msg: string) => this.log.warn(msg),
@@ -239,6 +241,22 @@ export class OCIRegistryEntityProvider implements EntityProvider {
     if (!this.connection) {
       throw new Error(`${this.getProviderName()} is not connected`);
     }
+    const { entities, errors } = await this.discoverSnapshot();
+    if (errors.length) return { entities: entities.length, errors };
+    await this.connection.applyMutation({
+      type: 'full',
+      entities: entities.map(entity => ({
+        entity,
+        locationKey: this.getProviderName(),
+      })),
+    });
+    this.log.info(
+      `[${this.options.connection.name}] emitted ${entities.length} entities`,
+    );
+    return { entities: entities.length, errors };
+  }
+
+  async discoverSnapshot(): Promise<{ entities: Entity[]; errors: string[] }> {
     const { connection: registry } = this.options;
     const errors: string[] = [];
 
@@ -309,19 +327,8 @@ export class OCIRegistryEntityProvider implements EntityProvider {
         `[${registry.name}] keeping previous entities: ` +
           `${errors.length} repositor(y/ies) failed this cycle`,
       );
-      return { entities: unique.length, errors };
     }
-
-    await this.connection.applyMutation({
-      type: 'full',
-      entities: unique.map(entity => ({
-        entity,
-        locationKey: this.getProviderName(),
-      })),
-    });
-
-    this.log.info(`[${registry.name}] emitted ${unique.length} entities`);
-    return { entities: unique.length, errors };
+    return { entities: unique, errors };
   }
 
   /**

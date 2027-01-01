@@ -433,8 +433,8 @@ export class ContentStore {
       debug(m: string): void;
     },
     private readonly contentTypes?: ContentTypeRegistry,
-    private readonly registryOwners?: ReadonlyMap<string, string | undefined>,
-    private readonly repositoryTags?: ReadonlyMap<
+    private registryOwners?: ReadonlyMap<string, string | undefined>,
+    private repositoryTags?: ReadonlyMap<
       string,
       ReadonlyMap<string, readonly string[]>
     >,
@@ -447,6 +447,60 @@ export class ContentStore {
       debug: message => logger.debug(this.redactor.redact(message)),
     };
 
+    this.replaceRegistries(connections, registryOwners, repositoryTags);
+  }
+
+  private policyVersion?: string;
+  private liveWriter?: {
+    acquire(name: string, version: string): Promise<string>;
+    release(name: string, token: string): Promise<void>;
+    publish(
+      name: string,
+      claim: { version: string; token: string },
+      persist: (trx: Knex) => Promise<TagChange[]>,
+    ): Promise<TagChange[]>;
+  };
+
+  useLiveWriter(writer: NonNullable<ContentStore['liveWriter']>) {
+    this.liveWriter = writer;
+  }
+
+  configureRegistries(
+    version: string,
+    entries: readonly {
+      connection: RegistryConnection;
+      owner?: string;
+      repositoryTags: ReadonlyMap<string, readonly string[]>;
+    }[],
+  ) {
+    if (this.policyVersion === version) return;
+    this.policyVersion = version;
+    this.replaceRegistries(
+      entries.map(entry => entry.connection),
+      new Map(entries.map(entry => [entry.connection.name, entry.owner])),
+      new Map(
+        entries.map(entry => [entry.connection.name, entry.repositoryTags]),
+      ),
+    );
+  }
+
+  private replaceRegistries(
+    connections: RegistryConnection[],
+    owners: ContentStore['registryOwners'],
+    tags: ContentStore['repositoryTags'],
+  ) {
+    redactorForConnections(connections, this.redactor);
+    this.registryOwners = owners;
+    this.repositoryTags = tags;
+    const selected = new Set(connections.map(connection => connection.name));
+    for (const name of this.registries.keys()) {
+      if (selected.has(name)) continue;
+      this.reconcile.delete(name);
+      this.drift.delete(name);
+      this.registrySuccess.delete(name);
+    }
+    this.registries.clear();
+    this.clients.clear();
     for (const connection of connections) {
       this.registries.set(connection.name, { connection });
       this.clients.set(
@@ -487,7 +541,7 @@ export class ContentStore {
   private async writeRegistry<T>(
     name: string,
     wait: boolean,
-    run: () => Promise<T>,
+    run: (claim?: { version: string; token: string }) => Promise<T>,
   ): Promise<T> {
     for (;;) {
       const previous = this.writers.get(name);
@@ -495,7 +549,17 @@ export class ContentStore {
       if (!wait) throw new RegistryWriterBusy();
       await previous.catch(() => {});
     }
-    const operation = Promise.resolve().then(run);
+    const operation = Promise.resolve().then(async () => {
+      const version = this.policyVersion;
+      const writer = this.liveWriter;
+      if (version === undefined || !writer) return run();
+      const token = await writer.acquire(name, version);
+      try {
+        return await run({ version, token });
+      } finally {
+        await writer.release(name, token);
+      }
+    });
     this.writers.set(name, operation);
     try {
       return await operation;
@@ -943,12 +1007,15 @@ export class ContentStore {
   }
 
   async refreshRegistry(name: string, wait = true): Promise<RegistryRefresh> {
-    return this.writeRegistry(name, wait, () => this.reconcileRegistry(name));
+    return this.writeRegistry(name, wait, claim =>
+      this.reconcileRegistry(name, undefined, claim),
+    );
   }
 
   private async reconcileRegistry(
     name: string,
     inventory?: ReadonlyMap<string, RepositoryInventory>,
+    claim?: { version: string; token: string },
   ): Promise<RegistryRefresh> {
     const outcome = await this.discoverRegistry(name, inventory);
     const at = new Date().toISOString();
@@ -971,7 +1038,12 @@ export class ContentStore {
       return { discovered: retainedCount, ok: false, error: outcome.error };
     }
 
-    const changes = await this.persistReconcile(name, outcome.artifacts);
+    const changes = await this.persistReconcile(
+      name,
+      outcome.artifacts,
+      undefined,
+      claim,
+    );
     this.registrySuccess.set(name, at);
     for (const artifact of outcome.artifacts) {
       this.repositorySuccess.set(
@@ -994,74 +1066,74 @@ export class ContentStore {
     registry: string,
     artifacts: IndexedArtifact[],
     repository?: string,
+    claim?: { version: string; token: string },
   ): Promise<TagChange[]> {
-    return this.db
-      .transaction(async trx => {
-        const scope = () => {
-          const query = trx('artifacts').where({ registry });
-          if (repository !== undefined) query.andWhere({ repository });
-          return query;
-        };
-        const previous = (await scope().select('*')).map(row =>
-          this.rowToArtifact(row),
-        );
-        const previousByRef = new Map(
-          previous.map(artifact => [artifact.ref, artifact]),
-        );
-        for (const artifact of artifacts) {
-          const old = previousByRef.get(artifact.ref);
-          if (
-            !artifact.manifest &&
-            old?.manifest &&
-            artifact.type === old.type
-          ) {
-            artifact.manifest = old.manifest;
-            artifact.contentsKnown = old.contentsKnown;
-          }
+    const persist = async (trx: Knex) => {
+      const scope = () => {
+        const query = trx('artifacts').where({ registry });
+        if (repository !== undefined) query.andWhere({ repository });
+        return query;
+      };
+      const previous = (await scope().select('*')).map(row =>
+        this.rowToArtifact(row),
+      );
+      const previousByRef = new Map(
+        previous.map(artifact => [artifact.ref, artifact]),
+      );
+      for (const artifact of artifacts) {
+        const old = previousByRef.get(artifact.ref);
+        if (!artifact.manifest && old?.manifest && artifact.type === old.type) {
+          artifact.manifest = old.manifest;
+          artifact.contentsKnown = old.contentsKnown;
         }
-        const changes = tagChanges(previous, artifacts);
-        await scope().del();
-        const artifactRows = artifacts.map(a => ({
-          ref: a.ref,
-          type: a.type,
-          registry: a.registry,
-          repository: a.repository,
-          digest: a.digest,
-          tags: JSON.stringify(a.tags),
-          pull_reference: a.pullReference,
-          contents_known: a.contentsKnown,
-          classification: JSON.stringify(a.classification),
-          manifest: a.manifest ? JSON.stringify(a.manifest) : null,
-          tag_timestamps: a.tagTimestamps
-            ? JSON.stringify(a.tagTimestamps)
-            : null,
-          signing: a.signing ? JSON.stringify(a.signing) : null,
-        }));
-        if (artifactRows.length) {
-          await trx.batchInsert('artifacts', artifactRows, 50);
-        }
-        const items = artifacts.flatMap(flattenItems).map(item => ({
-          key: item.key,
-          fqcn: item.fqcn,
-          name: item.name,
-          type: item.type,
-          collection: item.collection,
-          collection_version: item.collectionVersion,
-          short_description: item.shortDescription ?? null,
-          version_added: item.versionAdded ?? null,
-          deprecated: item.deprecated ?? false,
-          artifact_ref: item.artifactRef,
-          detail: item.detail ? JSON.stringify(item.detail) : null,
-        }));
-        if (items.length) {
-          await trx.batchInsert('items', items, 50);
-        }
-        return changes;
-      })
-      .catch(() => {
-        // Database errors can include the full inserted manifest and item docs.
-        throw new Error('Unable to persist registry reconciliation');
-      });
+      }
+      const changes = tagChanges(previous, artifacts);
+      await scope().del();
+      const artifactRows = artifacts.map(a => ({
+        ref: a.ref,
+        type: a.type,
+        registry: a.registry,
+        repository: a.repository,
+        digest: a.digest,
+        tags: JSON.stringify(a.tags),
+        pull_reference: a.pullReference,
+        contents_known: a.contentsKnown,
+        classification: JSON.stringify(a.classification),
+        manifest: a.manifest ? JSON.stringify(a.manifest) : null,
+        tag_timestamps: a.tagTimestamps
+          ? JSON.stringify(a.tagTimestamps)
+          : null,
+        signing: a.signing ? JSON.stringify(a.signing) : null,
+      }));
+      if (artifactRows.length) {
+        await trx.batchInsert('artifacts', artifactRows, 50);
+      }
+      const items = artifacts.flatMap(flattenItems).map(item => ({
+        key: item.key,
+        fqcn: item.fqcn,
+        name: item.name,
+        type: item.type,
+        collection: item.collection,
+        collection_version: item.collectionVersion,
+        short_description: item.shortDescription ?? null,
+        version_added: item.versionAdded ?? null,
+        deprecated: item.deprecated ?? false,
+        artifact_ref: item.artifactRef,
+        detail: item.detail ? JSON.stringify(item.detail) : null,
+      }));
+      if (items.length) {
+        await trx.batchInsert('items', items, 50);
+      }
+      return changes;
+    };
+    const result =
+      claim && this.liveWriter
+        ? this.liveWriter.publish(registry, claim, persist)
+        : this.db.transaction(persist);
+    return result.catch(() => {
+      // Database errors can include the full inserted manifest and item docs.
+      throw new Error('Unable to persist registry reconciliation');
+    });
   }
 
   async refreshEERepository(
@@ -1070,7 +1142,7 @@ export class ContentStore {
   ): Promise<
     { result: EERepositorySyncResult; changes: TagChange[] } | undefined
   > {
-    return this.writeRegistry(registry, false, async () => {
+    return this.writeRegistry(registry, false, async claim => {
       const client = this.clients.get(registry);
       if (!client || !(await this.getEERepository(registry, repository)))
         return undefined;
@@ -1084,6 +1156,7 @@ export class ContentStore {
         registry,
         artifacts,
         repository,
+        claim,
       );
       const at = new Date().toISOString();
       this.repositorySuccess.set(JSON.stringify([registry, repository]), at);
@@ -1202,10 +1275,15 @@ export class ContentStore {
   }
 
   async pollRegistry(name: string, wait = true): Promise<RegistryPoll> {
-    return this.writeRegistry(name, wait, () => this.reconcileDrift(name));
+    return this.writeRegistry(name, wait, claim =>
+      this.reconcileDrift(name, claim),
+    );
   }
 
-  private async reconcileDrift(name: string): Promise<RegistryPoll> {
+  private async reconcileDrift(
+    name: string,
+    claim?: { version: string; token: string },
+  ): Promise<RegistryPoll> {
     const inventory = new Map<string, RepositoryInventory>();
     const drift = await this.checkDrift(name, inventory);
     if (!drift.changed) {
@@ -1217,7 +1295,7 @@ export class ContentStore {
       };
     }
     this.logger.info(`[${name}] drift detected: ${drift.details.join('; ')}`);
-    const outcome = await this.reconcileRegistry(name, inventory);
+    const outcome = await this.reconcileRegistry(name, inventory, claim);
     return {
       changed: true,
       refreshed: outcome.ok,

@@ -1,6 +1,6 @@
 import { SyncPollingService, syncPollingService } from './syncPollingService';
 import { notificationStore } from './notificationStore';
-import { FAST_POLL_INTERVAL_MS } from '../utils';
+import { FAST_POLL_INTERVAL_MS, SLOW_POLL_INTERVAL_MS } from '../utils';
 
 describe('SDK sync polling recovery', () => {
   const discoveryApi = { getBaseUrl: jest.fn().mockResolvedValue('/catalog') };
@@ -131,6 +131,47 @@ describe('SDK sync polling instances', () => {
       expect(service.getIsSyncInProgress()).toBe(false);
     },
   );
+
+  it('invalidates content caches when a source is removed or finishes between polls', async () => {
+    const service = new SyncPollingService({ showNotification: jest.fn() });
+    instances.push(service);
+    const invalidate = jest.fn();
+    service.addInvalidator(invalidate);
+    let providers = [
+      {
+        sourceId: 'retired',
+        syncInProgress: false,
+        lastSyncTime: '2026-01-01T12:00:00Z',
+        lastSyncStatus: 'success',
+      },
+    ];
+    service.initialize(
+      { getBaseUrl: jest.fn().mockResolvedValue('/catalog') },
+      {
+        fetch: jest.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ content: { providers } }),
+        }),
+      },
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    providers = [];
+    await jest.advanceTimersByTimeAsync(SLOW_POLL_INTERVAL_MS);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    providers = [
+      {
+        sourceId: 'new',
+        syncInProgress: false,
+        lastSyncTime: '2026-01-01T12:01:00Z',
+        lastSyncStatus: 'success',
+      },
+    ];
+    await jest.advanceTimersByTimeAsync(SLOW_POLL_INTERVAL_MS);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
 
   it('keeps tracking, listeners, invalidators and clearing scoped to each instance', async () => {
     const first = new SyncPollingService({ showNotification: jest.fn() });

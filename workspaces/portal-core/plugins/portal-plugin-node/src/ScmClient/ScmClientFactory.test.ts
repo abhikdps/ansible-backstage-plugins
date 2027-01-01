@@ -66,6 +66,59 @@ describe('ScmClientFactory', () => {
     });
   });
 
+  it('lists repositories within the GitHub App installation for the configured organization', async () => {
+    mockIntegrations.github.byHost.mockReturnValue({
+      config: { apiBaseUrl: 'https://github.example/api/v3' },
+    });
+    mockGithubGetCredentials.mockResolvedValue({
+      type: 'app',
+      token: 'installation-test-token',
+    });
+    const repo = {
+      name: 'automation',
+      full_name: 'ansible/automation',
+      default_branch: 'main',
+      html_url: 'https://github.example/ansible/automation',
+      description: null,
+      owner: { login: 'Ansible' },
+      archived: false,
+      size: 100,
+    };
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        repositories: [
+          repo,
+          { ...repo, owner: { login: 'another-org' } },
+          { ...repo, archived: true },
+        ],
+      }),
+    );
+    try {
+      const client = await factory.createClient({
+        scmProvider: 'github',
+        host: 'github.example',
+        organization: 'ansible',
+        requireCompleteTree: true,
+      });
+      await expect(client.getRepositories()).resolves.toEqual([
+        expect.objectContaining({ fullPath: 'ansible/automation' }),
+      ]);
+      expect(mockGithubGetCredentials).toHaveBeenCalledWith({
+        url: 'https://github.example/ansible',
+      });
+      expect(fetch).toHaveBeenCalledWith(
+        'https://github.example/api/v3/installation/repositories?per_page=100&page=1',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer installation-test-token',
+          }),
+        }),
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   describe('constructor', () => {
     it('should initialize with ScmIntegrations from config', () => {
       expect(ScmIntegrations.fromConfig).toHaveBeenCalledWith(mockConfig);

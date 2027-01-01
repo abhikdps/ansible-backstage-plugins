@@ -48,6 +48,7 @@ export interface RouterOptions {
   permissions: PermissionsService;
   auditor?: AuditorService;
   manualSyncEnabled?: boolean;
+  queueRefresh?: (registry?: string) => Promise<void>;
   db: ContentStore;
   scheduler: SchedulerService;
 }
@@ -335,6 +336,7 @@ function buildRouter(options: RouterOptions): express.Router {
     scheduler,
     auditor,
     manualSyncEnabled = false,
+    queueRefresh,
   } = options;
   const router = Router();
 
@@ -650,12 +652,19 @@ function buildRouter(options: RouterOptions): express.Router {
     res: RouteResponse,
     audit: NonNullable<Awaited<ReturnType<typeof beginAudit>>>,
     taskId: string,
+    registry?: string,
   ): Promise<void> {
     try {
-      await scheduler.triggerTask(taskId);
+      if (queueRefresh) await queueRefresh(registry);
+      else await scheduler.triggerTask(taskId);
     } catch (error) {
       await recordFailure(audit);
-      if (error instanceof Error && error.name === 'ConflictError') {
+      if (error instanceof Error && error.name === 'InputError') {
+        res.status(404).json({
+          code: 'REGISTRY_NOT_FOUND',
+          error: messages.registryNotFound,
+        });
+      } else if (error instanceof Error && error.name === 'ConflictError') {
         res.status(409).json({
           status: 'conflict',
           message: messages.refreshBusy,
@@ -761,7 +770,7 @@ function buildRouter(options: RouterOptions): express.Router {
       );
       if (!audit) return;
       if (req.query.wait !== 'true') {
-        await scheduleRefresh(res, audit, registryRefreshTaskId(name));
+        await scheduleRefresh(res, audit, registryRefreshTaskId(name), name);
         return;
       }
       let result;

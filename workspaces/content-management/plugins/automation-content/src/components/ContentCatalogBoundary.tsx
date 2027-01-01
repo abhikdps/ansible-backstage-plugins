@@ -22,16 +22,28 @@ export function ContentCatalogBoundary({
   }, [discoveryApi, fetchApi]);
 
   useEffect(() => {
+    let refreshRepositories: ReturnType<typeof setTimeout> | undefined;
+    const refreshGit = () => {
+      gitReposCache.invalidateFetchedData();
+      clearTimeout(refreshRepositories);
+      // Catalog processing may finish just after the sync status changes.
+      refreshRepositories = setTimeout(
+        () => gitReposCache.invalidateFetchedData(),
+        3000,
+      );
+    };
     const unsubscribeCollections = syncPollingService.addInvalidator(() =>
       invalidateCollections(),
     );
-    const unsubscribeRepositories = syncPollingService.addInvalidator(() =>
-      gitReposCache.invalidateFetchedData(),
-    );
+    const unsubscribeRepositories =
+      syncPollingService.addInvalidator(refreshGit);
+    window.addEventListener('focus', refreshGit);
 
     return () => {
       unsubscribeCollections();
       unsubscribeRepositories();
+      window.removeEventListener('focus', refreshGit);
+      clearTimeout(refreshRepositories);
     };
   }, []);
 

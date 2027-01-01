@@ -3,7 +3,7 @@ import type { Entity } from '@backstage/catalog-model';
 import type { Values } from '@ansible/portal-plugin-node';
 
 type Client = Awaited<ReturnType<DatabaseService['getClient']>>;
-export type LiveSyncKind = 'pah' | 'git';
+export type LiveSyncKind = 'pah' | 'git' | 'oci';
 
 const tableName = (kind: LiveSyncKind) => `ansible_${kind}_live_settings`;
 
@@ -12,6 +12,7 @@ export async function ensureLiveSyncMode(
   live: boolean,
   kind: LiveSyncKind,
   label: string,
+  databaseName = 'catalog',
 ) {
   const db = await database.getClient();
   if (live && isSqlite(db)) {
@@ -23,13 +24,13 @@ export async function ensureLiveSyncMode(
       /[?&]mode=memory(?:&|$)/.test(filename)
     ) {
       throw new Error(
-        `Live ${label} requires a persistent catalog database. Configure a catalog SQLite file or PostgreSQL.`,
+        `Live ${label} requires a persistent ${databaseName} database. Configure a SQLite file or PostgreSQL.`,
       );
     }
   }
   if (!live && (await db.schema.hasTable(tableName(kind))))
     throw new Error(
-      `This catalog has live ${label} settings. Keep live ${label} enabled until the sources are migrated back to startup configuration.`,
+      `The ${databaseName} database has live ${label} settings. Keep live ${label} enabled until the sources are migrated back to startup configuration.`,
     );
 }
 
@@ -49,6 +50,7 @@ export type LiveSyncRow = {
   fingerprint?: string;
   due: number | null;
   lease?: { token: string; expires: number };
+  writer?: { token: string; expires: number };
   outcome: 'pending' | 'success' | 'failure';
   finishedAt?: string;
   failedAt?: string;
@@ -64,6 +66,10 @@ export type LiveSyncState = {
   actor: string;
   failure: boolean;
   applying?: boolean;
+  catalogVersion?: string;
+  catalogFailureVersion?: string;
+  policyOrder?: number;
+  upstreamVersion?: string;
   /** Provider registrations persisted during the initial migration. */
   legacy: string[];
   environment: string;
@@ -145,6 +151,25 @@ export async function createLiveStore(
     return result;
   }
   return {
+    async withLockedState<T>(
+      operation: (state: LiveSyncState, tx: Client) => Promise<T>,
+    ) {
+      if (!sqlite) {
+        return db.transaction(async tx =>
+          run(tx, state => operation(state, tx), true),
+        );
+      }
+      const result = pending.then(() =>
+        db.transaction(async tx =>
+          run(tx, state => operation(state, tx), false),
+        ),
+      );
+      pending = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    },
     async read(): Promise<LiveSyncState> {
       return run(db, state => state, false);
     },

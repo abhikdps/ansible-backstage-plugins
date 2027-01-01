@@ -80,13 +80,16 @@ export class ScmClientFactory {
       host || (scmProvider === 'github' ? 'github.com' : 'gitlab.com');
 
     if (scmProvider === 'github') {
-      const { token: resolvedToken, apiBaseUrl } =
-        await this.resolveGithubCredentials(
-          resolvedHost,
-          organization,
-          repository,
-          !!providedToken,
-        );
+      const {
+        token: resolvedToken,
+        apiBaseUrl,
+        installation,
+      } = await this.resolveGithubCredentials(
+        resolvedHost,
+        organization,
+        repository,
+        !!providedToken,
+      );
       // When using per-request getToken, avoid storing the initial installation/PAT
       // snapshot in config.token — it can go stale; getToken re-resolves each time.
       const token = providedToken ?? undefined;
@@ -124,6 +127,7 @@ export class ScmClientFactory {
               },
             }),
         apiBaseUrl,
+        githubInstallation: !providedToken && installation,
         checkSSL,
         requireCompleteTree,
       };
@@ -165,7 +169,7 @@ export class ScmClientFactory {
     organization: string,
     repository?: string,
     hasProvidedToken: boolean = false,
-  ): Promise<{ token: string; apiBaseUrl?: string }> {
+  ): Promise<{ token: string; apiBaseUrl?: string; installation?: boolean }> {
     const integration = this.integrations.github.byHost(host);
     const apiBaseUrl = integration?.config.apiBaseUrl;
 

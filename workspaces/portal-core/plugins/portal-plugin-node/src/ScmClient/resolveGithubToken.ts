@@ -33,7 +33,7 @@ export interface ResolveGithubTokenOptions {
  */
 export async function resolveGithubToken(
   options: ResolveGithubTokenOptions,
-): Promise<{ token: string; apiBaseUrl?: string }> {
+): Promise<{ token: string; apiBaseUrl?: string; installation?: boolean }> {
   const {
     integrations,
     credentialsProvider,
@@ -58,10 +58,12 @@ export async function resolveGithubToken(
     : `https://${h}/${organization}`;
 
   let token: string | undefined;
+  let installation = false;
 
   try {
     const credentials = await credentialsProvider.getCredentials({ url });
     token = credentials.token;
+    installation = Boolean(token) && credentials.type === 'app';
   } catch (err) {
     logger.debug(
       `[resolveGithubToken] GitHub App credentials unavailable for ${url}, falling back to integration token: ${
@@ -85,5 +87,9 @@ export async function resolveGithubToken(
   logger.debug(
     `[resolveGithubToken] Resolved GitHub credentials for host: ${host}`,
   );
-  return { token, apiBaseUrl: config.apiBaseUrl };
+  return {
+    token,
+    apiBaseUrl: config.apiBaseUrl,
+    ...(installation && { installation }),
+  };
 }

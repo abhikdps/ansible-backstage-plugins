@@ -17,6 +17,10 @@ import { ContentStore, type TagChange } from './ContentStore';
 import { auditResource, auditTagChanges, startRefreshAudit } from './audit';
 import { createRouter, registryRefreshTaskId } from './router';
 import { registerAll } from './taskRegistration';
+import { createLiveRegistries } from './liveRegistries';
+import { ensureLiveSyncMode } from '@ansible/backstage-plugin-catalog-backend-module-content/liveSync';
+import { liveOciEnabled } from '@ansible/backstage-plugin-catalog-backend-module-content/ociSettings';
+import express from 'express';
 import {
   createContentScheduler,
   DRIFT_POLL_TASK_ID,
@@ -107,19 +111,6 @@ export const automationContentPlugin = createBackendPlugin({
           config.getOptionalBoolean(ociManualRefreshPath) ??
           ociManualRefreshDefault;
 
-        permissionsRegistry.addPermissions(automationContentPermissions);
-        httpRouter.use(
-          await createRouter({
-            db: store,
-            logger,
-            httpAuth,
-            permissions,
-            scheduler,
-            auditor,
-            manualSyncEnabled,
-          }),
-        );
-
         // Every route requires a signed-in user or service token except the
         // liveness probe (#977). GET /health answers a bare status only (#958).
         httpRouter.addAuthPolicy({ path: '/health', allow: 'unauthenticated' });
@@ -146,6 +137,58 @@ export const automationContentPlugin = createBackendPlugin({
           }
         }
 
+        const liveEnabled = liveOciEnabled(config);
+        await ensureLiveSyncMode(
+          database,
+          liveEnabled,
+          'oci',
+          'OCI',
+          'Automation Content',
+        );
+        const live = liveEnabled
+          ? await createLiveRegistries({
+              config,
+              database,
+              scheduler,
+              httpAuth,
+              inventory: store,
+              observe: (name, ok, changes) =>
+                auditScheduledOutcome(
+                  'scheduled-refresh',
+                  name,
+                  ok ? 'committed' : 'retained',
+                  changes,
+                ),
+            })
+          : undefined;
+
+        permissionsRegistry.addPermissions(automationContentPermissions);
+        const routes = await createRouter({
+          db: store,
+          logger,
+          httpAuth,
+          permissions,
+          scheduler,
+          auditor,
+          manualSyncEnabled,
+          queueRefresh: live?.queue,
+        });
+        if (live) {
+          const liveRouter = express.Router();
+          liveRouter.use(live.router);
+          liveRouter.use((request, _response, next) => {
+            if (request.path === '/health') {
+              next();
+              return;
+            }
+            void live.applyPolicy().then(() => next(), next);
+          });
+          liveRouter.use(routes);
+          httpRouter.use(liveRouter);
+        } else {
+          httpRouter.use(routes);
+        }
+
         // Cheap drift check between full refreshes. Lists tags and HEADs each one —
         // no bodies, no blobs — and only triggers a real refresh when the
         // tag-to-digest map actually differs. Without this, a push into the registry
@@ -156,6 +199,7 @@ export const automationContentPlugin = createBackendPlugin({
           timeout: { minutes: 5 },
           initialDelay: { seconds: 45 },
           fn: async () => {
+            await live?.applyPolicy();
             const { checked, refreshed, requests } = await store.pollAll(
               (name, result) => {
                 const incompleteOrUnchanged = result.changed
@@ -181,6 +225,8 @@ export const automationContentPlugin = createBackendPlugin({
             }
           },
         });
+
+        if (live) return;
 
         await scheduler.scheduleTask({
           id: STORE_REFRESH_TASK_ID,

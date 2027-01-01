@@ -12,7 +12,9 @@
     "./catalogHelpers": "./src/helpers.ts",
     "./catalogParsers": "./src/providers/ansible-collections/entityParser.ts",
     "./catalogConfiguration": "./src/catalogProviderConfig.ts",
-    "./setupSettings": "./src/setupSettings/index.ts"
+    "./setupSettings": "./src/setupSettings/index.ts",
+    "./liveSync": "./src/liveSync/index.ts",
+    "./ociSettings": "./src/setupSettings/oci.ts"
   },
   "license": "Apache-2.0",
   "private": true,
@@ -90,6 +92,12 @@
       ],
       "catalogParsers": [
         "src/providers/ansible-collections/entityParser.ts"
+      ],
+      "liveSync": [
+        "src/liveSync/index.ts"
+      ],
+      "ociSettings": [
+        "src/setupSettings/oci.ts"
       ],
       "catalogConfiguration": [
         "src/catalogProviderConfig.ts"

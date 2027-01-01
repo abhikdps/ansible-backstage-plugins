@@ -80,7 +80,11 @@ async function renderTemplateAccess(enabled: boolean) {
     ],
   });
 
-  return { fetch, getAccessToken, changeSession };
+  return {
+    fetch,
+    getAccessToken,
+    changeSession: (state: SessionState) => changeSession(state),
+  };
 }
 
 it('loads native content when the authorization endpoint is unavailable', async () => {
@@ -103,6 +107,7 @@ it('clears the active scope after AAP signs out', async () => {
   expect(
     await screen.findByRole('heading', { name: 'Templates' }),
   ).toBeVisible();
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
   act(() => changeSession(SessionState.SignedOut));
   await waitFor(() =>
     expect(fetch).toHaveBeenLastCalledWith(

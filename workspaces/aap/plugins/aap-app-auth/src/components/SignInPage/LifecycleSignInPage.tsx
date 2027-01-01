@@ -85,6 +85,12 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
   const [credential, setCredential] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showLoading, setShowLoading] = useState(false);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setShowLoading(true), 400);
+    return () => window.clearTimeout(timeout);
+  }, []);
 
   const finishSignIn = useCallback(
     (identity: IdentityApi) => {
@@ -269,6 +275,12 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
     !signedIn &&
     (status.recoveryAvailable || status.recoveryClaimed || !status.ready);
 
+  if (!status && !message) {
+    return showLoading ? (
+      <progress aria-label="Restoring Portal session" />
+    ) : null;
+  }
+
   return (
     <Page themeId="home">
       <Header title={config.getString('app.title')} />
@@ -279,11 +291,6 @@ export function LifecycleSignInPage({ onSignInSuccess }: SignInPageProps) {
             textAlign="center"
           />
           {message && <Alert severity="error">{message}</Alert>}
-          {!status && !message && (
-            <Typography role="status" align="center">
-              Checking authentication status…
-            </Typography>
-          )}
           <Box display="flex" flexWrap="wrap" justifyContent="center" gap={2}>
             {(status || signedIn) && (
               <Box

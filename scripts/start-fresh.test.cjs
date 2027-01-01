@@ -53,6 +53,15 @@ test('provisions a private catalog for an in-memory profile with Portal settings
     filename: 'catalog.sqlite',
   });
   assert.equal((await fs.stat(profile.catalogFile)).mode & 0o777, 0o600);
+  assert.equal(
+    config.backend.database.plugin['automation-content'].connection.filename,
+    'automation-content.sqlite',
+  );
+  assert.equal(
+    (await fs.stat(path.join(profile.directory, 'automation-content.sqlite')))
+      .mode & 0o777,
+    0o600,
+  );
 
   await fs.writeFile(profile.catalogFile, 'existing catalog');
   await profile.provision();
@@ -120,7 +129,14 @@ test('keeps deployment catalog storage and skips provisioning when Portal settin
   for (const profile of profiles) {
     const before = await fs.readFile(profile.profileConfig, 'utf8');
     await profile.provision();
-    assert.equal(await fs.readFile(profile.profileConfig, 'utf8'), before);
+    const after = await profile.read();
+    const recordedBefore = JSON.parse(before);
+    const inventory = after.backend.database.plugin['automation-content'];
+    if (inventory) {
+      assert.equal(inventory.connection.filename, 'automation-content.sqlite');
+      delete after.backend.database.plugin['automation-content'];
+    }
+    assert.deepEqual(after, recordedBefore);
     await assert.rejects(fs.stat(profile.catalogFile), { code: 'ENOENT' });
   }
 });

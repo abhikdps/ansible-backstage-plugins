@@ -229,44 +229,43 @@ async function provisionLiveSyncCatalog(profile) {
 
   const database = effective.getConfig('backend.database');
   const baseClient = database.getString('client');
-  const client =
-    database.getOptionalString('plugin.catalog.client') ?? baseClient;
-  if (!['better-sqlite3', 'sqlite3'].includes(client)) return;
-
-  // Backstage inherits the base SQLite connection when the driver is the same.
   const filename = connection =>
     typeof connection === 'string' ? connection : connection?.filename;
-  const catalogFile = filename(
-    database.getOptional('plugin.catalog.connection'),
-  );
-  const inheritedFile =
-    client === baseClient
-      ? filename(database.getOptional('connection'))
-      : undefined;
-  const configuredFile = catalogFile ?? inheritedFile;
-  const usesMemory =
-    typeof configuredFile === 'string' &&
-    (!configuredFile ||
-      configuredFile.includes(':memory:') ||
-      /[?&]mode=memory(?:&|$)/.test(configuredFile));
-  if (!usesMemory) return;
-
   const configFile = files[1];
   const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
   const databases = (config.backend.database.plugin ??= {});
-  const { connection } = await profileSqliteDatabase(
-    profile.directory,
-    'catalog.sqlite',
-  );
-  const existingConnection = databases.catalog?.connection;
-  databases.catalog = {
-    ...databases.catalog,
-    connection: {
-      ...(typeof existingConnection === 'object' && existingConnection),
-      ...connection,
-    },
-  };
-  await replaceProfileConfig(configFile, config);
+  let changed = false;
+  for (const plugin of ['catalog', 'automation-content']) {
+    const client =
+      database.getOptionalString(`plugin.${plugin}.client`) ?? baseClient;
+    if (!['better-sqlite3', 'sqlite3'].includes(client)) continue;
+    const configuredFile =
+      filename(database.getOptional(`plugin.${plugin}.connection`)) ??
+      (client === baseClient
+        ? filename(database.getOptional('connection'))
+        : undefined);
+    if (
+      typeof configuredFile !== 'string' ||
+      (configuredFile &&
+        !configuredFile.includes(':memory:') &&
+        !/[?&]mode=memory(?:&|$)/.test(configuredFile))
+    )
+      continue;
+    const { connection } = await profileSqliteDatabase(
+      profile.directory,
+      `${plugin}.sqlite`,
+    );
+    const previous = databases[plugin]?.connection;
+    databases[plugin] = {
+      ...databases[plugin],
+      connection: {
+        ...(typeof previous === 'object' && previous),
+        ...connection,
+      },
+    };
+    changed = true;
+  }
+  if (changed) await replaceProfileConfig(configFile, config);
 }
 
 function signalGroup(pid, signal) {

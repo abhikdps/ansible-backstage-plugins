@@ -1,4 +1,4 @@
-import type { Config } from '@backstage/config';
+import { ConfigReader, type Config } from '@backstage/config';
 import {
   ociDiscoverySettings,
   ociDiscoverySetupSettings,
@@ -20,8 +20,76 @@ import {
   type Values,
 } from '@ansible/portal-plugin-node';
 import { discoveryAdminSettings } from './discoveryAdmin';
+import { projectLiveSettings } from '../liveSync/policy';
 
 const ociRoot = 'catalog.providers.automationContent';
+export const liveOciPath = '/internal/live-oci/settings';
+export const liveOciCatalogPath = '/internal/live-oci/catalog';
+
+export function liveOciEnabled(config: Config) {
+  if (!config.getOptionalBoolean('ansible.portal.settings.enabled'))
+    return false;
+  const database = config.getOptionalConfig('backend.database');
+  const base = database?.getOptionalString('client');
+  const persistent = (plugin: string) => {
+    const client =
+      database?.getOptionalString(`plugin.${plugin}.client`) ?? base;
+    if (client === 'pg') return true;
+    if (client !== 'sqlite3' && client !== 'better-sqlite3') return false;
+    const connection =
+      database?.getOptional(`plugin.${plugin}.connection`) ??
+      (client === base ? database?.getOptional('connection') : undefined);
+    const filename =
+      typeof connection === 'object' && connection && 'filename' in connection
+        ? connection.filename
+        : connection;
+    return (
+      typeof filename !== 'string' ||
+      Boolean(
+        filename &&
+          !filename.includes(':memory:') &&
+          !/[?&]mode=memory(?:&|$)/.test(filename),
+      )
+    );
+  };
+  const operatorSchedules = config.getOptionalConfigArray(
+    `${ociRoot}.registries`,
+  );
+  return (
+    persistent('catalog') &&
+    persistent('automation-content') &&
+    !operatorSchedules?.some(
+      registry => registry.getOptionalString('schedule.scope') === 'local',
+    )
+  );
+}
+
+export function createOciPolicy(effective: Config, operator: Config) {
+  const binding = ociBinding(operator, path => operator.has(path));
+  const active = ociBinding(effective, () => false).setup.form.values;
+  return {
+    seed: Object.fromEntries(
+      Object.entries(active).filter(
+        ([key, value]) =>
+          value !== undefined &&
+          effective.has(`${ociRoot}.${key}`) &&
+          !operator.has(`${ociRoot}.${key}`),
+      ),
+    ),
+    project(values: Values) {
+      const delegated = Object.fromEntries(
+        Object.entries(values).filter(
+          ([key]) => !operator.has(`${ociRoot}.${key}`),
+        ),
+      );
+      const patches = binding.setup.project(delegated);
+      return ConfigReader.fromConfigs([
+        { context: 'live OCI', data: projectLiveSettings(operator, patches) },
+        { context: 'operator', data: operator.get() },
+      ]);
+    },
+  };
+}
 
 export function ociBinding(config: Config, isLocked: IsLocked) {
   const registriesPath = `${ociRoot}.registries`;
@@ -174,10 +242,26 @@ export function ociBinding(config: Config, isLocked: IsLocked) {
       return result;
     },
   };
-  return {
+  const admin = discoveryAdminSettings(
+    ociDiscoverySettings,
     setup,
-    admin: discoveryAdminSettings(ociDiscoverySettings, setup, configPaths, {
+    configPaths,
+    {
       registries: choices,
-    }),
-  };
+    },
+  );
+  if (liveOciEnabled(config)) {
+    const id = ociDiscoverySettings.id;
+    admin.live = {
+      pluginId: 'automation-content',
+      path: liveOciPath,
+      readDocument: values => ({
+        version: 2,
+        setupContributions: { [id]: { version: 1, values } },
+      }),
+      writeDocument: document =>
+        document.setupContributions?.[id]?.values ?? {},
+    };
+  }
+  return { setup, admin };
 }

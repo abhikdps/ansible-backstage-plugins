@@ -245,7 +245,48 @@ export class GithubClient extends BaseScmClient {
     return result.data;
   }
 
+  private async getInstallationRepositories(signal?: AbortSignal) {
+    type InstallationPage = {
+      repositories: Array<{
+        name: string;
+        full_name: string;
+        default_branch: string;
+        html_url: string;
+        description: string | null;
+        owner: { login: string };
+        archived: boolean;
+        size: number;
+      }>;
+    };
+    const repositories: RepositoryInfo[] = [];
+    for (let page = 1; ; page += 1) {
+      const result = await this.fetchRest<InstallationPage>(
+        `/installation/repositories?per_page=100&page=${page}`,
+        signal,
+      );
+      for (const repo of result.repositories) {
+        if (
+          repo.archived ||
+          repo.size === 0 ||
+          repo.owner.login.toLowerCase() !==
+            this.config.organization.toLowerCase()
+        )
+          continue;
+        repositories.push({
+          name: repo.name,
+          fullPath: repo.full_name,
+          defaultBranch: repo.default_branch,
+          url: repo.html_url,
+          description: repo.description ?? undefined,
+        });
+      }
+      if (result.repositories.length < 100) return repositories;
+    }
+  }
+
   async getRepositories(signal?: AbortSignal): Promise<RepositoryInfo[]> {
+    if (this.config.githubInstallation)
+      return this.getInstallationRepositories(signal);
     const repos: RepositoryInfo[] = [];
     let hasNextPage = true;
     let cursor: string | null = null;
