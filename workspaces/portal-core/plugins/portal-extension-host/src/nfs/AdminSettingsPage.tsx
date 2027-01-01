@@ -14,11 +14,19 @@ import {
   useApi,
 } from '@backstage/core-plugin-api';
 import {
+  Accordion,
+  AccordionPanel,
+  AccordionTrigger,
   Alert,
+  Badge,
   Button,
+  Card,
+  CardBody,
+  CardHeader,
   Container,
   Flex,
   Link,
+  SearchField,
   Skeleton,
   Text,
 } from '@backstage/ui';
@@ -36,6 +44,7 @@ import { SettingsShell, type SettingsShellProps } from '../SettingsShell';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RestartConfirmationDialog } from './RestartConfirmationDialog';
 import { usePageAccess } from './usePageAccess';
+import styles from './AdminSettingsPage.module.css';
 
 const settingsPageId = 'page:portal/admin-settings';
 const categoryOrder = new Map(
@@ -122,6 +131,105 @@ function SchemaEditor({
       onSave={savePatch}
       readOnly={!state.canEdit}
     />
+  );
+}
+
+const livePresentation = {
+  saved: { status: 'info', title: 'Saved. Waiting to apply.' },
+  applying: { status: 'info', title: 'Applying settings.' },
+  active: { status: 'success', title: 'Settings are active.' },
+  failed: {
+    status: 'danger',
+    title: 'Settings could not be applied. Retrying.',
+  },
+} as const;
+
+const syncLabels = {
+  pending: 'Queued',
+  syncing: 'Syncing',
+  success: 'Synced',
+  failure: 'Failed',
+} as const;
+
+const sourceLabels = {
+  file: 'Deployment file',
+  environment: 'Environment variable',
+  database: 'Portal settings',
+  default: 'Default',
+} as const;
+
+function LiveStatus({
+  live,
+}: {
+  live: NonNullable<AdminSettingsState['live']>;
+}) {
+  const failedSources = live.sync?.filter(
+    source => source.outcome === 'failure',
+  ).length;
+  return (
+    <>
+      <div role="status">
+        <Alert {...livePresentation[live.state]} />
+      </div>
+      {!!live.sync?.length && (
+        <Accordion>
+          <AccordionTrigger
+            title="Source sync status"
+            subtitle={failedSources ? `${failedSources} failed` : undefined}
+          />
+          <AccordionPanel>
+            <ul className={styles.detailsList} aria-label="Source sync status">
+              {live.sync.map(source => (
+                <li className={styles.detailRow} key={source.id}>
+                  <Text variant="body-small">{source.id}</Text>
+                  <Badge
+                    size="small"
+                    data-outcome={source.outcome}
+                    className={styles.syncBadge}
+                  >
+                    {syncLabels[source.outcome]}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          </AccordionPanel>
+        </Accordion>
+      )}
+    </>
+  );
+}
+
+function ConfigurationSources({
+  fields,
+  properties,
+}: {
+  fields: AdminSettingsState['fields'];
+  properties: AdminSettingsDescriptor['settings']['schema']['properties'];
+}) {
+  const schema = properties as Record<string, { title?: string }> | undefined;
+  return (
+    <Accordion>
+      <AccordionTrigger title="Configuration sources" />
+      <AccordionPanel>
+        <dl className={styles.detailsList}>
+          {Object.entries(fields).map(([name, field]) => (
+            <div className={styles.detailRow} key={name}>
+              <dt>
+                <Text as="span" variant="body-small">
+                  {schema?.[name]?.title ?? name}
+                </Text>
+              </dt>
+              <dd className={styles.sourceValue}>
+                <Text variant="body-small" color="secondary">
+                  {sourceLabels[field.source]}
+                </Text>
+                {field.locked && <Badge size="small">Read-only</Badge>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </AccordionPanel>
+    </Accordion>
   );
 }
 
@@ -332,150 +440,134 @@ function SettingsSection({
   }
 
   return (
-    <section aria-label={settings.title}>
-      <Flex direction="column" gap="4">
-        <Text as="h2" variant="title-small">
-          {settings.title}
-        </Text>
-        {error && (
-          <Alert
-            status="danger"
-            title="Settings are unavailable"
-            customActions={
-              <Button variant="secondary" onPress={load}>
-                Reload section
-              </Button>
-            }
-          />
-        )}
-        {!error && !state && <SettingsLoading />}
-        {!error && state && (
-          <>
-            {state.live && (
-              <div role="status">
-                <Text>
-                  {
-                    {
-                      saved: 'Saved. Waiting to apply.',
-                      applying: 'Applying settings.',
-                      active: 'Settings are active.',
-                      failed: 'Settings could not be applied. Retrying.',
-                    }[state.live.state]
-                  }
+    <section aria-label={settings.title} className={styles.editor}>
+      <Card>
+        <CardHeader>
+          <div className={styles.editorHeader}>
+            <Flex direction="column" gap="1">
+              <Text color="secondary" variant="body-small">
+                {settings.category}
+              </Text>
+              <div className={styles.sectionHeading}>
+                <Text as="h2" variant="title-medium">
+                  {settings.title}
                 </Text>
-                {!!state.live.sync?.length && (
-                  <ul aria-label="Source sync status">
-                    {state.live.sync.map(source => (
-                      <li key={source.id}>
-                        {source.id}: {source.outcome}
-                      </li>
-                    ))}
-                  </ul>
+                {state && !state.canEdit && (
+                  <Badge size="small">Read-only</Badge>
                 )}
               </div>
-            )}
-            {!restartRequested && outcome === 'applied' && (
-              <Alert
-                status="success"
-                title="The Portal restarted and the saved settings are active."
-              />
-            )}
-            {!restartRequested && outcome === 'rolled-back' && (
-              <Alert
-                status="warning"
-                title="The restart failed. The Portal restored the previous settings."
-              />
-            )}
-            {!restartRequested && outcome === 'failed' && (
-              <Alert
-                status="danger"
-                title="The restart could not be verified. Check the Portal terminal before retrying."
-              />
-            )}
-            {restartRequested && (
-              <div role="status">
-                <Alert
-                  status="info"
-                  title="Settings saved. The Portal will restart."
-                />
-              </div>
-            )}
-            {state.pendingRestart && !restartRequested && (
-              <div role="status">
-                <Alert
-                  status="warning"
-                  title="Saved settings take effect after restart."
-                />
-              </div>
-            )}
-            <Flex justify="end">
+            </Flex>
+            {state && !error && (
               <Button
-                variant="secondary"
+                variant="tertiary"
+                size="small"
                 onPress={load}
                 isDisabled={Boolean(restartRequested)}
               >
                 Reload section
               </Button>
-            </Flex>
-            <ul
-              aria-label="Configuration sources"
-              style={{ margin: 0, paddingInlineStart: 24 }}
-            >
-              {Object.entries(state.fields).map(([name, field]) => (
-                <li key={name}>
-                  <Text>
-                    {(
-                      settings.schema.properties as
-                        | Record<string, { title?: string }>
-                        | undefined
-                    )?.[name]?.title ?? name}
-                    {': '}
-                    {field.source}
-                    {field.locked ? ' (read-only)' : ''}
-                  </Text>
-                </li>
-              ))}
-            </ul>
-            <fieldset
-              disabled={!state.canEdit || Boolean(restartRequested)}
-              style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-            >
-              <Suspense fallback={<SettingsLoading />}>
-                {Editor ? (
-                  <Editor state={state} save={save} />
-                ) : (
-                  <SchemaEditor
-                    descriptor={descriptor}
-                    state={state}
-                    save={save}
+            )}
+          </div>
+        </CardHeader>
+        <CardBody>
+          <Flex direction="column" gap="4">
+            {error && (
+              <Alert
+                status="danger"
+                title="Settings are unavailable"
+                customActions={
+                  <Button variant="secondary" onPress={load}>
+                    Reload section
+                  </Button>
+                }
+              />
+            )}
+            {!error && !state && <SettingsLoading />}
+            {!error && state && (
+              <>
+                {state.live && <LiveStatus live={state.live} />}
+                {!restartRequested && outcome === 'applied' && (
+                  <Alert
+                    status="success"
+                    title="The Portal restarted and the saved settings are active."
                   />
                 )}
-              </Suspense>
-            </fieldset>
-          </>
-        )}
-        {confirmation && (
-          <RestartConfirmationDialog
-            requiresSignIn={confirmation.requiresSignIn}
-            onCancel={() => setConfirmation(undefined)}
-            onConfirm={async () => {
-              const saved = await call<AdminSettingsSaved>(
-                settings.saveOperationId,
-                {
-                  ...confirmation.edit,
-                  restartConfirmed: true,
-                },
-              );
-              setState(current => current && { ...current, ...saved });
-              setRestartRequested({
-                revision: saved.revision,
-                requiresSignIn: confirmation.requiresSignIn,
-              });
-              setConfirmation(undefined);
-            }}
-          />
-        )}
-      </Flex>
+                {!restartRequested && outcome === 'rolled-back' && (
+                  <Alert
+                    status="warning"
+                    title="The restart failed. The Portal restored the previous settings."
+                  />
+                )}
+                {!restartRequested && outcome === 'failed' && (
+                  <Alert
+                    status="danger"
+                    title="The restart could not be verified. Check the Portal terminal before retrying."
+                  />
+                )}
+                {restartRequested && (
+                  <div role="status">
+                    <Alert
+                      status="info"
+                      title="Settings saved. The Portal will restart."
+                    />
+                  </div>
+                )}
+                {state.pendingRestart && !restartRequested && (
+                  <div role="status">
+                    <Alert
+                      status="warning"
+                      title="Saved settings take effect after restart."
+                    />
+                  </div>
+                )}
+                <fieldset
+                  disabled={!state.canEdit || Boolean(restartRequested)}
+                  className={styles.editorFields}
+                >
+                  <Suspense fallback={<SettingsLoading />}>
+                    {Editor ? (
+                      <Editor state={state} save={save} />
+                    ) : (
+                      <SchemaEditor
+                        descriptor={descriptor}
+                        state={state}
+                        save={save}
+                      />
+                    )}
+                  </Suspense>
+                </fieldset>
+                {Object.keys(state.fields).length > 0 && (
+                  <ConfigurationSources
+                    fields={state.fields}
+                    properties={settings.schema.properties}
+                  />
+                )}
+              </>
+            )}
+            {confirmation && (
+              <RestartConfirmationDialog
+                requiresSignIn={confirmation.requiresSignIn}
+                onCancel={() => setConfirmation(undefined)}
+                onConfirm={async () => {
+                  const saved = await call<AdminSettingsSaved>(
+                    settings.saveOperationId,
+                    {
+                      ...confirmation.edit,
+                      restartConfirmed: true,
+                    },
+                  );
+                  setState(current => current && { ...current, ...saved });
+                  setRestartRequested({
+                    revision: saved.revision,
+                    requiresSignIn: confirmation.requiresSignIn,
+                  });
+                  setConfirmation(undefined);
+                }}
+              />
+            )}
+          </Flex>
+        </CardBody>
+      </Card>
     </section>
   );
 }
@@ -493,6 +585,7 @@ function SectionLink({
   return (
     <Link
       href={search}
+      className={styles.sectionLink}
       onClick={event => navigate(event as MouseEvent<HTMLAnchorElement>)}
       aria-current={selected ? 'page' : undefined}
       weight={selected ? 'bold' : undefined}
@@ -509,6 +602,8 @@ function SettingsSections({
 }) {
   const [searchParams] = useSearchParams();
   const requestedSection = searchParams.get('section');
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
   const categories = new Map<string, AdminSettingsDescriptor[]>();
   for (const section of sections) {
     const category = section.settings.category;
@@ -526,37 +621,68 @@ function SettingsSections({
       ? ordered[0]?.[1][0]
       : sections.find(section => section.settings.id === requestedSection);
 
+  const visibleGroups = ordered.flatMap(([category, group]) => {
+    const matches = group.filter(({ settings }) =>
+      `${category} ${settings.title}`.toLowerCase().includes(query),
+    );
+    return matches.length ? [{ category, matches }] : [];
+  });
+
   return (
-    <Flex align="start" gap="6" style={{ flexWrap: 'wrap' }}>
+    <div className={sections.length > 0 ? styles.layout : undefined}>
       {sections.length > 0 && (
-        <nav aria-label="Configuration sections">
-          <Flex direction="column" gap="4">
-            {ordered.map(([category, group]) => (
-              <Flex key={category} direction="column" gap="2">
-                <Text as="h2" variant="body-small" weight="bold">
-                  {category}
-                </Text>
-                <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-                  {group.map(({ settings }) => {
-                    const params = new URLSearchParams(searchParams);
-                    params.set('section', settings.id);
-                    return (
-                      <li key={settings.id}>
-                        <SectionLink
-                          search={`?${params.toString()}`}
-                          selected={selected?.settings.id === settings.id}
-                          title={settings.title}
-                        />
-                      </li>
-                    );
-                  })}
-                </ul>
+        <nav aria-label="Configuration sections" className={styles.navigation}>
+          <Card>
+            <CardHeader>
+              <SearchField
+                aria-label="Find a section"
+                placeholder="Find a section"
+                size="small"
+                value={search}
+                onChange={setSearch}
+              />
+            </CardHeader>
+            <CardBody className={styles.navigationBody}>
+              <Flex direction="column" gap="4">
+                {visibleGroups.map(({ category, matches }) => (
+                  <Flex key={category} direction="column" gap="1">
+                    <Text
+                      as="h2"
+                      className={styles.category}
+                      variant="body-small"
+                      weight="bold"
+                      color="secondary"
+                    >
+                      {category}
+                    </Text>
+                    <ul className={styles.sectionList}>
+                      {matches.map(({ settings }) => {
+                        const params = new URLSearchParams(searchParams);
+                        params.set('section', settings.id);
+                        return (
+                          <li key={settings.id}>
+                            <SectionLink
+                              search={`?${params.toString()}`}
+                              selected={selected?.settings.id === settings.id}
+                              title={settings.title}
+                            />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </Flex>
+                ))}
+                {visibleGroups.length === 0 && (
+                  <Text role="status" variant="body-small" color="secondary">
+                    No matching sections
+                  </Text>
+                )}
               </Flex>
-            ))}
-          </Flex>
+            </CardBody>
+          </Card>
         </nav>
       )}
-      <div style={{ flex: '1 1 24rem', minWidth: 0, maxWidth: '48rem' }}>
+      <div className={styles.editor}>
         {selected ? (
           <ErrorBoundary
             key={selected.settings.id}
@@ -575,7 +701,7 @@ function SettingsSections({
           />
         )}
       </div>
-    </Flex>
+    </div>
   );
 }
 
@@ -597,9 +723,9 @@ export function AdminSettingsPage() {
   );
   const enabled = config.getOptionalBoolean('ansible.portal.settings.enabled');
   return (
-    <Container py="6">
+    <Container py="6" className={styles.page}>
       <Flex direction="column" gap="6">
-        <Text as="h1" variant="title-large">
+        <Text as="h1" variant="title-large" className={styles.title}>
           Portal configuration
         </Text>
         {loading && enabled && <SettingsLoading />}

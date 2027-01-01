@@ -234,6 +234,32 @@ it('keeps a draft when returning to the Portal tab', async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('filters sections without replacing the current editor', async () => {
+  const fetch = await renderSettings({ section: 'aap.settings' });
+  const navigation = await screen.findByRole('navigation', {
+    name: 'Configuration sections',
+  });
+  const search = within(navigation).getByRole('searchbox', {
+    name: 'Find a section',
+  });
+  const url = await screen.findByRole('textbox', { name: 'URL' });
+  fireEvent.change(url, { target: { value: 'https://draft.example.test' } });
+  fireEvent.change(search, { target: { value: 'sync settings' } });
+  expect(
+    within(navigation).getByRole('link', { name: 'content settings' }),
+  ).toBeVisible();
+  expect(
+    within(navigation).queryByRole('link', { name: 'aap settings' }),
+  ).not.toBeInTheDocument();
+  expect(url).toHaveValue('https://draft.example.test');
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(search, { target: { value: 'no match' } });
+  expect(within(navigation).getByRole('status')).toHaveTextContent(
+    'No matching sections',
+  );
+});
+
 it('asks a generic restart question and preserves the draft on cancel', async () => {
   const fetch = await renderSettings({
     includeAnotherOwner: true,
@@ -318,7 +344,10 @@ it('discovers another owner by category and stable ID without a host registratio
     includeAnotherOwner: true,
     section: 'independent.settings',
   });
-  expect(await screen.findByText('Other settings')).toBeInTheDocument();
+  const navigation = await screen.findByRole('navigation', {
+    name: 'Configuration sections',
+  });
+  expect(within(navigation).getByText('Other settings')).toBeInTheDocument();
   expect(
     await screen.findByRole('region', { name: 'independent settings' }),
   ).toBeInTheDocument();
